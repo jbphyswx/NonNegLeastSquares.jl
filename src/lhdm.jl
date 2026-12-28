@@ -95,15 +95,20 @@ uses deviation maximization to add multiple indices
 at a time. The algorithm is in the following paper:
 https://doi.org/10.1002/nla.2490
 """
-function lhdm!(work::LHDMWorkspace{T, TI},
-               max_iter::Integer=(3 * size(work.QA, 2));
-               kmax::Int = 32,
-               thres_w::Real = 0.6,
-               thres_nrm::Real = 0.15,
-               thres_cos::Real = 0.9) where {T, TI}
-    checkargs(work)
+function lhdm!(work::LHDMWorkspace, max_iter::Integer=3 * size(work.QA, 2);
+               kmax::Integer=32, kwargs...)
+    _check_limits(max_iter, kmax)
+    return _lhdm!(work, max_iter, kmax; kwargs...)
+end
 
-    @assert kmax >= 1
+function _check_limits(max_iter, kmax)
+    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    kmax >= 1 || throw(ArgumentError("kmax must be positive"))
+end
+
+function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
+                thres_w::Real=0.6, thres_nrm::Real=0.15, thres_cos::Real=0.9) where {T, TI}
+    checkargs(work)
     @assert 0.0 ≤ thres_w ≤ 1.0
     @assert 0.0 ≤ thres_nrm ≤ 1.0
     @assert 0.0 ≤ thres_cos ≤ 1.0
@@ -421,6 +426,15 @@ function lhdm!(work::LHDMWorkspace{T, TI},
     # COME TO HERE FOR TERMINATION.
     # COMPUTE THE NORM OF THE FINAL RESIDUAL VECTOR.
 
+    # The factorization may include a trial column when the budget expires.
+    # Its trailing residual then belongs to a different iterate.
+    work.nsetp = nsetp
+    if work.mode == 3
+        mul!(zz, A, x)
+        zz .-= b
+        work.rnorm = norm(zz)
+        return x
+    end
     sm = zero(T)
     if nsetp < m
         for i in (nsetp + 1):m
@@ -430,7 +444,6 @@ function lhdm!(work::LHDMWorkspace{T, TI},
         w .= 0
     end
     work.rnorm = sqrt(sm)
-    work.nsetp = nsetp
     return work.x
 end
 
@@ -446,14 +459,18 @@ end
 
 """
     x = lhdm(A, b; ...)
+    x = lhdm(A, b, max_iter; ...)
 
 Solves non-negative least-squares (NNLS) problem
 by "Lawson-Hanson algorithm with deviation maximization" (LHDM)
 as published by Dessole et al. in 2023:
 https://doi.org/10.1002/nla.2490
-Optional arguments:
-* `max_iter=3*size(A,2)`: maximum number of iterations (counts inner loop iterations)
 Optional keyword arguments:
+* `max_iter::Integer=3*size(A,2)`: nonnegative limit on inner-loop iterations per RHS.
+  Calls return the last accepted iterate if this limit is exhausted. The limit
+  may also be supplied as the third positional argument. To inspect termination
+  status, use `lhdm!(work, max_iter; ...)`: `work.mode == 1` means convergence,
+  and `work.mode == 3` means the iteration limit was reached.
 * `use_parallel::Bool=true`: if `b` is a `AbstractMatrix`, parallelizes calls over columns of `b`
 * `kmax=32`: maximum number of indices added at a time (k=1 for standard LH-NNLS)
 * `thres_w=0.6`: threshold factor  on dual vector for addition (between 0 and 1)
@@ -462,17 +479,18 @@ Optional keyword arguments:
 """
 function lhdm(A,
               b::AbstractVector{T},
-              args...; kwargs...) where {T}
+              max_iter::Integer; kwargs...) where {T}
     work = LHDMWorkspace(A, b)
-    lhdm!(work, args...; kwargs...)
-    work.x
+    return lhdm!(work, max_iter; kwargs...)
 end
 
 function lhdm(A,
               B::AbstractMatrix{T},
-              args...;
+              max_iter::Integer;
               use_parallel::Bool = true,
+              kmax::Integer=32,
               kwargs...) where {T}
+    _check_limits(max_iter, kmax)
 
     m, n = size(A)
     k = size(B, 2)
@@ -487,7 +505,8 @@ function lhdm(A,
                 colend = min(colstart + chunksize - 1, k)
                 work = LHDMWorkspace{T}(m, n)
                 for col in colstart:colend
-                    X[:,col] = lhdm!(work, A, @view(B[:,col]), args...; kwargs...)
+                    load!(work, A, view(B, :, col))
+                    X[:,col] = _lhdm!(work, max_iter, kmax; kwargs...)
                 end
             end
         end
@@ -495,11 +514,15 @@ function lhdm(A,
     else
         let work = LHDMWorkspace{T}(m, n)
             for i = 1:k
-                X[:, i] = lhdm!(work, A, @view(B[:,i]), args...; kwargs...)
+                load!(work, A, view(B, :, i))
+                X[:, i] = _lhdm!(work, max_iter, kmax; kwargs...)
             end
         end
     end
     return X
 end
+
+lhdm(A, B; max_iter::Integer=3*size(A,2), kwargs...) =
+    lhdm(A, B, max_iter; kwargs...)
 
 end # module

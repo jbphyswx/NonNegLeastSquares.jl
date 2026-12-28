@@ -44,6 +44,13 @@ Pivoting requires nonnegative coefficients. The `tol` keyword sets an
 absolute tolerance for the gradient. Each coordinate also receives a
 roundoff allowance based on the terms contributing to that coordinate.
 
+Lawson–Hanson and LHDM return the last feasible iterate if `max_iter`
+is exhausted. For termination details use `NNLS.nnls!` or `LHDM.lhdm!`
+with a workspace. Mode 1 means convergence and mode 3 means the limit
+was reached. The workspace reports the residual norm of the returned
+iterate in `rnorm`. The field `nsetp` counts factorized columns and may
+include a trial column on early exit.
+
 Use `gram=true` to supply precomputed cross-products. This selects cached
 pivoting by default. Both `:nnls` and `:fnnls` use Fast NNLS for Gram input.
 

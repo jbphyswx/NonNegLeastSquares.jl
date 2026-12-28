@@ -412,7 +412,6 @@ function nnls!(work::NNLSWorkspace{T, TI},
             if iter > max_iter
                 work.mode = 3
                 terminated = true
-                println("NNLS quitting on iteration count")
                 break
             end
 
@@ -516,6 +515,15 @@ function nnls!(work::NNLSWorkspace{T, TI},
     # COME TO HERE FOR TERMINATION.
     # COMPUTE THE NORM OF THE FINAL RESIDUAL VECTOR.
 
+    # The factorization may include a trial column when the budget expires.
+    # Its trailing residual then belongs to a different iterate.
+    work.nsetp = nsetp
+    if work.mode == 3
+        mul!(zz, A, x)
+        zz .-= b
+        work.rnorm = norm(zz)
+        return x
+    end
     sm = zero(T)
     if nsetp < m
         for i in (nsetp + 1):m
@@ -525,7 +533,6 @@ function nnls!(work::NNLSWorkspace{T, TI},
         w .= 0
     end
     work.rnorm = sqrt(sm)
-    work.nsetp = nsetp
     return work.x
 end
 

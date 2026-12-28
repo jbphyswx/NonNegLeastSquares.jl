@@ -85,3 +85,28 @@ end
         @test A * x_sparse ≈ b
     end
 end
+
+@testset "Partial iterates" begin
+    A = [1.0 0; 0 1]
+    b = [2.0, 1]
+    @test LHDM.lhdm(A, b, 1; kmax=1) == [2, 0]
+    @test_throws ArgumentError nonneg_lsq(A, b; alg=:lhdm, max_iter=-1)
+    for parallel in (false, true)
+        X = nonneg_lsq(A, [b -b]; alg=:lhdm, kmax=1, max_iter=1, use_parallel=parallel)
+        @test X == [2 0; 0 0]
+    end
+
+    # With one column per iteration, the identity gives the exact
+    # intermediate solutions as well as the final optimum.
+    for (limit, expected) in ((0, [0, 0]), (1, [2, 0]), (2, [2, 1]))
+        lh = NNLS.NNLSWorkspace(A, b)
+        dm = LHDM.LHDMWorkspace(A, b)
+        NNLS.nnls!(lh, limit)
+        LHDM.lhdm!(dm, limit; kmax=1)
+        for work in (lh, dm)
+            @test work.mode == (limit == 2 ? 1 : 3)
+            @test work.x == expected
+            @test work.rnorm ≈ norm(A*expected - b)
+        end
+    end
+end
