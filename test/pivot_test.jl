@@ -1,3 +1,5 @@
+using LinearAlgebra: SymTridiagonal
+
 @testset "comb" begin
     A, b, x = test_case2()
     x0 = pivot_comb(A, b)
@@ -22,4 +24,35 @@ end
     mask = reshape([false, true], 2, 1)
     X = nonneg_lsq(A, b; variant=:comb, P! = mask, max_iter=0)
     @test vec(X) ≈ [0, 1.5]
+end
+
+@testset "Pivot tolerance applies only to the gradient" begin
+    # Both initial correlations (3, 7) exceed tol. The unrestricted
+    # solution (-1, 4) must be refit on column two, even though |-1| < tol.
+    A = [1.0 1; 0 1]
+    b = [3.0, 4.0]
+    for variant in (:none, :cache, :comb)
+        x = vec(nonneg_lsq(A, b; variant, tol=2.0))
+        @test iszero(x[1])
+        @test x[2] ≈ 3.5
+    end
+end
+
+@testset "Scaled pivot solutions" begin
+    A = Matrix(SymTridiagonal(fill(0.75, 7), fill(0.125, 6)))
+    b = A[:, 5] * 1e8
+    for variant in (:none, :cache, :comb)
+        x = vec(nonneg_lsq(A, b; variant, max_iter=10))
+        @test all(>=(0), x)
+        @test A*x ≈ b
+    end
+
+    # Column three becomes eligible only after the first solve. Its
+    # gradient is -0.5 regardless of the scale of the independent first row.
+    A = [1.0 0 0; 0 1 -1; 0 0 1]
+    b = [inv(eps()), 1.0, 0.5]
+    for variant in (:none, :cache, :comb)
+        x = vec(nonneg_lsq(A, b; variant))
+        @test x[2:3] ≈ [1.5, 0.5]
+    end
 end

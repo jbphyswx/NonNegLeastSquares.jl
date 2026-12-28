@@ -5,7 +5,7 @@ Solve non-negative least-squares problem by block principal pivoting method
 (Algorithm 1) described in Kim & Park (2011).
 
 Optional arguments:
-* `tol` tolerance for nonnegativity constraints;
+* `tol` absolute tolerance for dual feasibility;
  default for `AbstractFloat` types is `10^floor(log10(eps(T)^0.5))`,
  which is `1e-8` for `Float64`, otherwise reverts to `1e-8`.
 * `max_iter` maximum number of pivot passes before throwing, default `30 * size(A,2)`
@@ -21,7 +21,7 @@ function pivot_cache(
     tol::Real = (real(T) <: AbstractFloat) ? 10^floor(log10(eps(real(T))^0.5)) : 1e-8,
     max_iter::Integer=30 * size(AtA,2),
 ) where {T}
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    _check_pivot_options(tol, max_iter)
 
     # dimensions, initialize solution
     q = size(AtA,1)
@@ -38,9 +38,8 @@ function pivot_cache(
     #    we want X[~P]== 0, Y[~P] >= 0
     P = falses(q)
 
-    # identify indices of infeasible variables
-    V = @. (P & (x < -tol)) | (!P & (y < -tol))
-    nV = sum(V)
+    V = falses(q)
+    nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true)
 
     iter = 0
     while nV > 0
@@ -73,19 +72,15 @@ function pivot_cache(
         @. P = (P & !V) | (V & !P)
 
         # update primal/dual variables
-        if !all(!, P)
+        fill!(x, zero(T))
+        if any(P)
             x[P] = _get_primal_dual(AtA, Atb, P)
         end
-        #x[(!).(P)] = 0.0
-        y[(!).(P)] = AtA[(!).(P),P]*x[P] - Atb[(!).(P)]
-        #y[P] = 0.0
-
-        # check infeasibility
-        @. V = (P & (x < -tol)) | (!P & (y < -tol))
-        nV = sum(V)
+        mul!(y, AtA, x)
+        y .-= Atb
+        nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true)
     end
 
-    x[(!).(P)] .= zero(eltype(x))
     return x
 end
 

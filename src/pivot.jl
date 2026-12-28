@@ -5,7 +5,7 @@ Solves non-negative least-squares problem by block principal pivoting method
 (Algorithm 1) described in Kim & Park (2011).
 
 Optional arguments:
-    tol: tolerance for nonnegativity constraints
+    tol: absolute tolerance for dual feasibility
     max_iter: maximum number of pivot passes before throwing
 
 References:
@@ -15,15 +15,15 @@ References:
 """
 function pivot(A,
                b::AbstractVector{T};
-               tol::Float64=1e-8,
+               tol::Real=1e-8,
                max_iter::Integer=30*size(A,2)) where T
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    _check_pivot_options(tol, max_iter)
 
     # dimensions, initialize solution
     p,q = size(A)
 
     x = zeros(T, q) # primal variables
-    y = -A'*b    # dual variables
+    y = -(A' * b)    # dual variables
 
     # parameters for swapping
     α = 3
@@ -32,12 +32,13 @@ function pivot(A,
     # Store indices for the passive set, P
     #    we want Y[P] == 0, X[P] >= 0
     #    we want X[~P]== 0, Y[~P] >= 0
-    P = BitArray(false for _ in 1:q)
+    P = falses(q)
 
-    # identify indices of infeasible variables
-    V = @. (P & (x < -tol)) | (!P & (y < -tol))
-    nV = sum(V)
+    V = falses(q)
+    nV = _pivot_violations!(V, P, x, y, A, b, tol)
 
+    nV == 0 && return x
+    residual = Vector{eltype(y)}(undef, p)
     iter = 0
     while nV > 0
         iter >= max_iter && error("pivot failed to converge within max_iter=$max_iter pivot passes")
@@ -69,17 +70,20 @@ function pivot(A,
         @. P = (P & !V) | (V & !P)
 
         # update primal/dual variables
-        if !all(!, P)
-            x[P] =  A[:,P] \ b
+        fill!(x, zero(T))
+        if any(P)
+            AP = A[:,P]
+            xp = AP \ b
+            x[P] = xp
+            mul!(residual, AP, xp)
+        else
+            fill!(residual, zero(T))
         end
-        y[(!).(P)] =  A[:,(!).(P)]' * ((A[:,P]*x[P]) - b)
-
-        # check infeasibility
-        @. V = (P & (x < -tol)) | (!P & (y < -tol))
-        nV = sum(V)
+        residual .-= b
+        mul!(y, A', residual)
+        nV = _pivot_violations!(V, P, x, y, A, b, tol; residual)
     end
 
-    x[(!).(P)] .= zero(eltype(x))
     return x
 end
 
@@ -108,4 +112,75 @@ function pivot(A,
     end
 
     return X
+end
+
+function _check_pivot_options(tol, max_iter)
+    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and nonnegative"))
+end
+
+# A restricted solve sets the passive gradient to zero in exact arithmetic.
+# Only a negative coefficient can remove a passive variable. For a fixed
+# coefficient, allow for cancellation in its gradient before admitting it.
+function _pivot_violations!(V, P, x, gradient, A, b, tol; gram=false, residual=nothing)
+    if !any(P)
+        all(isfinite, gradient) || error("nonfinite pivot gradient")
+        @. V = gradient < -tol
+        return count(V)
+    end
+
+    # Leave a small margin for rounding in the restricted solve and
+    # subsequent products. This is a local estimate, not an error bound.
+    roundoff = 16 * eps(float(eltype(x)))
+    scale = gram ? x : nothing
+    for i in eachindex(x)
+        isfinite(x[i]) && isfinite(gradient[i]) || error("nonfinite pivot solution or gradient")
+        if P[i]
+            V[i] = x[i] < 0
+        elseif gradient[i] >= -tol
+            V[i] = false
+        else
+            # Estimate the size of the terms in A'*(A*x - b) or G*x - c
+            # for this coordinate. Unrelated large columns must not mask it.
+            if isnothing(scale)
+                scale = _row_scale!(residual, A, x, b)
+            end
+            if gram
+                magnitude = _abs_dot(A, i, x) + abs(b[i])
+            else
+                magnitude = _abs_dot(A, i, scale)
+            end
+            isfinite(magnitude) || error("nonfinite pivot gradient scale")
+            V[i] = -gradient[i] > tol + roundoff * magnitude
+        end
+    end
+    return count(V)
+end
+
+function _row_scale!(scale, A, x, b)
+    @. scale = abs(b)
+    for j in eachindex(x)
+        iszero(x[j]) && continue
+        for (i, value) in _column_entries(A, j)
+            scale[i] += abs(value) * abs(x[j])
+        end
+    end
+    return scale
+end
+
+function _abs_dot(A, j, v)
+    result = zero(promote_type(eltype(A), eltype(v)))
+    for (i, value) in _column_entries(A, j)
+        result += abs(value) * abs(v[i])
+    end
+    return result
+end
+
+_column_entries(A, j) = pairs(view(A, :, j))
+
+function _column_entries(A::SparseArrays.SparseMatrixCSC, j)
+    indices = SparseArrays.nzrange(A, j)
+    rows = view(SparseArrays.rowvals(A), indices)
+    values = view(SparseArrays.nonzeros(A), indices)
+    return zip(rows, values)
 end

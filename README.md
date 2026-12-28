@@ -40,6 +40,10 @@ subproblem. An already optimal initial solution, including a grouped warm
 start, needs zero passes. Exhausting the budget raises an error because
 an intermediate pivot solution can contain negative coefficients.
 
+Pivoting requires nonnegative coefficients. The `tol` keyword sets an
+absolute tolerance for the gradient. Each coordinate also receives a
+roundoff allowance based on the terms contributing to that coordinate.
+
 The keyword `Gram` specifies whether the inputs are Gram matrices (as shown in the examples below).
 This defaults to `false`.
 

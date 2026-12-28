@@ -6,7 +6,7 @@ with combinatorial grouping of least-squares problems. Algorithm 2 described
 in Kim & Park (2011).
 
 Optional arguments:
-* `tol`: tolerance for nonnegativity constraints; default: `1e-8`
+* `tol`: absolute tolerance for dual feasibility; default: `1e-8`
 * `max_iter`: maximum number of pivot passes before throwing; default: `30*size(A,2)`
 * `P!`: initial guess of passive set; default: `falses(size(A,2), size(B,2))`
 Alert: this optional argument, if provided, is mutated to become the final passive set.
@@ -19,13 +19,14 @@ References:
 function pivot_comb(
     A,
     B::AbstractMatrix{T};
-    tol::Float64=1e-8,
+    tol::Real=1e-8,
     max_iter::Integer=30*size(A,2),
     P!::AbstractMatrix{Bool} = falses(size(A,2), size(B,2)),
 ) where {T}
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    _check_pivot_options(tol, max_iter)
 
-    # precompute constant portion of pseudoinverse
+    size(P!) == (size(A,2), size(B,2)) || throw(DimensionMismatch("invalid passive mask size"))
+
     AtA = A'*A
     AtB = A'*B
 
@@ -44,14 +45,23 @@ function pivot_comb(
 #   P = zeros(Bool,q,r) # initialized above
 
     # Update primal and dual variables
-    cssls!(AtA, AtB, X, P!) # overwrite X[P]
-    Y = AtA*X - AtB
+    Y = Matrix{eltype(AtB)}(undef, q, r)
+    if any(P!)
+        cssls!(AtA, AtB, X, P!)
+        mul!(Y, AtA, X)
+        Y .-= AtB
+    else
+        @. Y = -AtB
+    end
 
     # identify infeasible columns of X
     infeasible_cols = Array{Bool}(undef,size(X,2))
 
-    V = @. (P! & (X < -tol)) | (!(P!) & (Y < -tol)) # infeasible variables
-    any!(infeasible_cols, V') # collapse each column
+    V = falses(q, r)
+    for j in 1:r
+        nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], Y[:,j], AtA, AtB[:,j], tol; gram=true)
+        infeasible_cols[j] = nV > 0
+    end
 
     iter = 0
     while any(infeasible_cols)
@@ -60,13 +70,8 @@ function pivot_comb(
 
         # check progress
         for j = 1:r
-            nV = sum(V[:,j])
-
-            # skip any column with no infeasible variables
-            if nV == 0
-                continue
-            end
-
+            infeasible_cols[j] || continue
+            nV = count(view(V, :, j))
             if nV < β[j]
                 # infeasible variables decreased for column j
                 β[j] = nV  # store number of infeasible variables
@@ -92,12 +97,14 @@ function pivot_comb(
         # Update primal and dual variables
         cssls!(AtA, AtB, X, P!) # overwrite X[P]
         X[(!).(P!)] .= 0.0
-        Y[:,infeasible_cols] = AtA*X[:,infeasible_cols] - AtB[:,infeasible_cols]
-        Y[P!] .= 0.0
-
-        # identify infeasible columns of X
-        @. V = (P! & (X < -tol)) | (!(P!) & (Y < -tol)) # infeasible variables
-        any!(infeasible_cols, V') # collapse each column
+        for j in 1:r
+            infeasible_cols[j] || continue
+            y = view(Y, :, j)
+            mul!(y, AtA, view(X, :, j))
+            y .-= view(AtB, :, j)
+            nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], y, AtA, AtB[:,j], tol; gram=true)
+            infeasible_cols[j] = nV > 0
+        end
     end
 
     X[(!).(P!)] .= 0.0
