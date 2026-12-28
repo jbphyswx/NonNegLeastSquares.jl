@@ -6,8 +6,8 @@ The inputs are the cross-products `AtA = A'*A` and `Atb = A'*b`.
 Uses the modified active set method of Bro and De Jong (1997).
 
 Optional arguments:
-* `tol`: tolerance for nonnegativity constraints
-* `max_iter`: maximum number of iterations (counts inner loop iterations)
+* `tol`: dual threshold for adding a variable to the passive set
+* `max_iter`: maximum number of corrections before returning the feasible iterate
 
 References:
     Bro R, De Jong S. A fast non-negativitity-constrained least squares
@@ -15,63 +15,65 @@ References:
 """
 function fnnls(AtA,
                Atb::AbstractVector{T};
-               tol::Float64=1e-8,
-               max_iter=30*size(AtA,2)) where {T}
+               tol::Real=1e-8,
+               max_iter::Integer=30*size(AtA,2)) where {T}
 
     n = size(AtA,1)
     x = zeros(T, n)
     s = zeros(T, n)
 
-    # P is a bool array storing positive elements of x
-    # i.e., x[P] > 0 and x[~P] == 0
-    P = x .> tol
-    w = Atb - AtA*x
+    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and nonnegative"))
+    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    P = falses(n)
+    w = copy(Atb)
+    corrections = 0
+    while corrections < max_iter
+        entering = 0
+        best = tol
+        for i in eachindex(w)
+            if !P[i] && w[i] > best
+                best = w[i]
+                entering = i
+            end
+        end
+        entering == 0 && break
+        P[entering] = true
 
-    # We have reached an optimum when either:
-    #   (a) all elements of x are positive (no nonneg constraints activated)
-    #   (b) ∂f/∂x = A' * (b - A*x) > 0 for all nonpositive elements of x
-    iter = 0
-    while sum(P)<n && any(w[(!).(P)] .> tol) && iter < max_iter
-
-        # find i that maximizes w, restricting i to indices not in P
-        # Note: the while loop condition guarantees at least one w[~P]>0
-        i = argmax(w .* (!).(P))
-
-        # Move i to P
-        P[i] = true
-
-        # Solve least-squares problem, with zeros for columns/elements not in P
-        s[P] = AtA[P,P] \ Atb[P]
-        s[(!).(P)] .= zero(eltype(s)) # zero out elements not in P
-
-        # Inner loop: deal with negative elements of s
-        while any(s[P].<=tol)
-            iter += 1
-
-            # find indices in P where s is negative
-            ind = @. (s <= tol) & P
-
-            # calculate step size, α, to prevent any xᵢ from going negative
-            α = minimum(x[ind] ./ (x[ind] - s[ind]))
-
-            # update solution (pushes some xᵢ to zero)
-            x += α*(s-x)
-
-            # Remove all i in P where x[i] == 0
-            for i = 1:n
-                if P[i] && abs(x[i]) < tol
-                    P[i] = false # remove i from P
+        while true
+            fill!(s, zero(T))
+            if any(P)
+                s[P] = AtA[P,P] \ Atb[P]
+            end
+            # The dual tolerance controls entry. A step to the boundary is
+            # needed only for a genuinely nonpositive trial coefficient.
+            blocker = 0
+            step = one(T)
+            for i in eachindex(s)
+                if P[i] && s[i] <= 0
+                    ratio = iszero(x[i]) ? zero(T) : x[i] / (x[i] - s[i])
+                    if ratio <= step
+                        step = ratio
+                        blocker = i
+                    end
                 end
             end
+            blocker == 0 && break
+            corrections >= max_iter && return x
+            corrections += 1
 
-            # Solve least-squares problem again, zeroing nonpositive columns
-            s[P] = AtA[P,P] \ Atb[P]
-            s[(!).(P)] .= zero(eltype(s)) # zero out elements not in P
+            # Remove the limiting variable exactly, even when tol is zero.
+            for i in eachindex(x)
+                P[i] || continue
+                x[i] += step * (s[i] - x[i])
+                if i == blocker || x[i] <= 0
+                    x[i] = zero(T)
+                    P[i] = false
+                end
+            end
         end
-
-        # update solution
-        x = deepcopy(s)
-        w .= Atb - AtA*x
+        copyto!(x, s)
+        mul!(w, AtA, x)
+        @. w = Atb - w
     end
     return x
 end
