@@ -20,6 +20,9 @@ include("admm.jl")
 include("lhdm.jl")
 using .LHDM: lhdm
 ## Common interface to algorithms
+include("algorithms.jl")
+include("problems.jl")
+include("dispatch.jl")
 include("interface.jl")
 
 ## Helper functions

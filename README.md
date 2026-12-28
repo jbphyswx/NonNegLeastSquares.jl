@@ -66,6 +66,47 @@ nonneg_lsq(A'*A,A'*b;alg=:nnls,gram=true) # Fast NNLS
 nonneg_lsq(A'*A,A'*b;alg=:fnnls,gram=true) # Fast NNLS
 ```
 
+### Algorithm objects and extensions
+
+The symbol calls above remain supported. Algorithm objects also work as
+the third argument or as `alg`. A vector right-hand side always returns a
+one-column matrix with the built-in methods.
+
+```julia
+import NonNegLeastSquares as N
+
+cached = N.Pivot(N.CachedPivot())
+X = N.nonneg_lsq(A, b, cached)
+X = N.nonneg_lsq(A'A, A'b, cached; gram=true)
+X = N.nonneg_lsq(A, b; alg=N.Pivot(N.GroupedPivot()))
+```
+
+Other choices are `N.Pivot()` (direct), `N.LawsonHanson()`, `N.FastNNLS()`
+and `N.DeviationMaximization()`. Explicit algorithms retain their identity.
+Only cached pivoting and Fast NNLS accept `N.NNLSGram` inputs.
+
+To extend pivoting, define a policy and implement `N.solve_pivot` for the
+problem representations it supports. For example, a package could specialize
+on data with an identity design matrix.
+
+```julia
+using LinearAlgebra: I
+struct IdentityPivot <: N.AbstractPivotVariant end
+
+function N.solve_pivot(p::N.NNLSData, ::IdentityPivot)
+    isone(p.A) || throw(ArgumentError("expected an identity matrix"))
+    B = reshape(p.B, size(p.B, 1), :)
+    return max.(B, zero(eltype(B)))
+end
+
+X = N.nonneg_lsq(Matrix{Float64}(I, 2, 2), [-1.0, 2.0], N.Pivot(IdentityPivot()))
+```
+
+For a separate algorithm, subtype `N.AbstractNNLSAlgorithm` and implement
+`N.solve_nnls(problem, algorithm; kwargs...)`. The wrappers `N.NNLSData(A,B)`
+and `N.NNLSGram(G,C)` retain references to their inputs. Extend methods on
+types owned by your package and leave the inputs unchanged.
+
 ***References***
 * **NNLS**:
      * Lawson, C.L. and R.J. Hanson, Solving Least-Squares Problems, Prentice-Hall, Chapter 23, p. 161, 1974.

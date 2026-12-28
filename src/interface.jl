@@ -1,72 +1,72 @@
 """
-    X = nonneg_lsq(A, B; gram=false, alg=:pivot, variant=:none, use_parallel=true, kwargs...)
-    X = nonneg_lsq(A'*A, A'*B; gram=true, ...)
+    nonneg_lsq(A, B; alg=:pivot, variant=:none, gram=false, kwargs...)
+    nonneg_lsq(A, B, algorithm; gram=false, kwargs...)
 
-Computes the matrix `X` that minimizes `norm(A*X - B)` subject to
-`X .>= 0`, where `A` is an (m-by-k) matrix and `B` is a (m-by-n) matrix.
-Alternatively one can supply a vector `b`.
+Minimize `norm(A*X - B)` subject to `X .>= 0`. Each column of B is
+solved independently. A vector right-hand side gives a one-column matrix.
 
-Optional arguments
-------------------
-`alg`: a symbol specifying the algorithm to be used
+Use `alg=:pivot` for direct pivoting, optionally with `variant=:cache`
+or `variant=:comb`. Alternatives are `:nnls` (Lawson–Hanson), `:fnnls`
+(Fast NNLS) and `:lhdm` (Lawson–Hanson with deviation maximization).
+An algorithm object can also be supplied positionally or as `alg`.
 
-- `:pivot`: Block-pivoting active-set-like method (Kim & Park, 2011)
-- `:fnnls`: Fast active-set method (Bro & De Jong, 1997)
-- `:nnls`: Classic active-set method (Lawson & Hanson, 1974)
-- `:lhdm`: Lawson–Hanson with deviation maximization
+With `gram=true`, supply `A'A` and `A'B`. The symbol interface then maps
+`:pivot` to cached pivoting and `:nnls` to Fast NNLS. An explicit algorithm
+object must support the supplied problem representation.
 
-`variant`: a symbol specifying the variant (applicable only to `alg=:pivot`, with potential values `:comb` or `:cache`)
+Extra keywords are passed to the selected solver. Pivot methods accept
+an absolute gradient tolerance `tol` with a local allowance for roundoff.
+Coefficients must remain nonnegative even when `tol` is positive.
+Pivot methods throw if a further pass is needed after `max_iter` passes.
+Grouped pivoting updates its optional `P!` mask in place. Other methods
+accept `use_parallel` for multiple right-hand sides.
 
-`gram`: a boolean that should be set to `true` if one is supplying Gram matrices `A'*A`,`A'*B` instead of the data matrices `A`,`B`.
-
-`tol`: absolute gradient tolerance for pivoting, with a local allowance for roundoff.
-Pivoting requires nonnegative coefficients even when `tol` is positive.
-
-`max_iter`: iteration limit. Pivot methods throw if a further pass is needed.
-
-`use_parallel`: use threading if `B` has multiple columns and `Threads.nthreads() > 1`.
+Extend [`solve_nnls`](@ref) or [`solve_pivot`](@ref) for a new algorithm or
+pivot policy.
 """
-function nonneg_lsq(
-        A,
-        B;
-        alg::Symbol = :pivot,
-        variant::Symbol = :none,
-        gram::Bool = false,
-        kwargs...
-    )
-
-    variant in (:none, :cache, :comb) || throw(ArgumentError("unknown variant: $variant"))
-    if alg !== :pivot && variant !== :none
-        throw(ArgumentError("variant only applies to pivoting"))
+@inline function nonneg_lsq(A, B; alg=:pivot, variant=nothing, gram::Bool=false, kwargs...)
+    if alg isa Symbol
+        algorithm = _algorithm(alg, something(variant, :none), gram)
+        return nonneg_lsq(A, B, algorithm; gram, kwargs...)
     end
-    if gram
-        size(A, 1) == size(A, 2) || throw(DimensionMismatch("Gram matrix must be square"))
-        size(A, 1) == size(B, 1) || throw(DimensionMismatch("Gram inputs must have matching rows"))
-        if alg === :pivot && variant !== :comb
-            return pivot_cache(A, B; gram=true, kwargs...)
-        elseif alg in (:nnls, :fnnls)
-            return fnnls(A, B; gram=true, kwargs...)
-        end
-        throw(ArgumentError("unsupported algorithm or variant for Gram input"))
-    end
-
-    if alg == :nnls
-        return nnls(A, B; kwargs...)
-    elseif alg == :fnnls
-        return fnnls(A, B; gram=gram, kwargs...)
-    elseif alg == :pivot && variant == :cache
-        return pivot_cache(A, B; gram=gram, kwargs...)
-    elseif alg == :pivot && variant == :comb
-        return pivot_comb(A, B; kwargs...)
-    elseif alg == :pivot
-        return pivot(A, B; kwargs...)
-    elseif alg == :lhdm
-        return lhdm(A, B; kwargs...)
-    else
-        throw(ArgumentError("Specified algorithm $alg not recognized."))
-    end
+    return nonneg_lsq(A, B, alg; gram, variant, kwargs...)
 end
 
-# If second input is a vector, convert it to a matrix
-nonneg_lsq(A, b::AbstractVector; kwargs...) =
-    nonneg_lsq(A, reshape(b, length(b), 1); kwargs...)
+function nonneg_lsq(A, B, alg::AbstractNNLSAlgorithm; gram::Bool=false, variant=nothing, kwargs...)
+    if variant !== nothing && variant !== _variant(alg)
+        throw(ArgumentError("variant $variant conflicts with $alg"))
+    end
+    problem = gram ? NNLSGram(A, B) : NNLSData(A, B)
+    return solve_nnls(problem, alg; kwargs...)
+end
+
+nonneg_lsq(A, B, alg::AbstractNNLSAlgorithm, gram::Bool; kwargs...) =
+    nonneg_lsq(A, B, alg; gram, kwargs...)
+
+_variant(::AbstractNNLSAlgorithm) = :none
+_variant(::Pivot{CachedPivot}) = :cache
+_variant(::Pivot{GroupedPivot}) = :comb
+
+# Translate the historical symbols once at the API boundary.
+function _algorithm(alg::Symbol, variant::Symbol, gram)
+    if alg === :pivot
+        if variant === :comb
+            return Pivot(GroupedPivot())
+        elseif variant === :cache || (gram && variant === :none)
+            return Pivot(CachedPivot())
+        elseif variant === :none
+            return Pivot()
+        end
+        throw(ArgumentError("unknown pivot variant: $variant"))
+    end
+
+    variant === :none || throw(ArgumentError("variant only applies to pivoting"))
+    if alg === :nnls
+        return gram ? FastNNLS() : LawsonHanson()
+    elseif alg === :fnnls
+        return FastNNLS()
+    elseif alg === :lhdm
+        return DeviationMaximization()
+    end
+    throw(ArgumentError("unknown algorithm: $alg"))
+end
