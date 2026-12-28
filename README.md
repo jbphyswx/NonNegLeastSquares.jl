@@ -51,6 +51,21 @@ was reached. The workspace reports the residual norm of the returned
 iterate in `rnorm`. The field `nsetp` counts factorized columns and may
 include a trial column on early exit.
 
+For repeated solves, reuse the workspace and copy the result if you need
+to keep it across calls.
+
+```julia
+import NonNegLeastSquares: NNLS, LHDM
+work = NNLS.NNLSWorkspace(A, b)  # copies the inputs
+x = copy(NNLS.nnls!(work))
+y = NNLS.nnls!(work, A, 2b)    # returns work.x
+```
+
+`NNLS.NNLSWorkspace` and `LHDM.LHDMWorkspace` also accept caller-supplied
+scratch buffers, including writable views and fixed-size arrays. See their
+docstrings for buffer order and dimensions. The default dense workspace
+resizes on demand. Reuse fixed-size buffers with the same problem shape.
+
 Use `gram=true` to supply precomputed cross-products. This selects cached
 pivoting by default. Both `:nnls` and `:fnnls` use Fast NNLS for Gram input.
 

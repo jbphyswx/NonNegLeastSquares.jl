@@ -118,3 +118,29 @@ end
 @testset "LHDM" begin include("lhdm_test.jl") end
 
 include("interface_test.jl")
+
+@testset "Workspace storage" begin
+    A = [1.0 1; 1 -1; 1 0]
+    expected = [2.0, 1.0]
+    b = A * expected
+    m, n = size(A)
+    for (Workspace, solve!) in ((NNLS.NNLSWorkspace, NNLS.nnls!),
+                                (LHDM.LHDMWorkspace, LHDM.lhdm!))
+        work = Workspace(view(A, :, :), view(b, :))
+        @test solve!(work) ≈ expected
+        @test_throws DimensionMismatch solve!(work, A, b[1:1])
+    end
+
+    # Strided scratch buffers exercise non-contiguous Householder columns.
+    QA = view(zeros(2m, n), 1:2:2m, :)
+    scratch(k) = view(zeros(2k), 1:2:2k)
+    Qb, x = scratch(m), scratch(n)
+    buffers = (x, scratch(n), scratch(m), zeros(Int, n))
+    lh = NNLS.NNLSWorkspace(QA, Qb, buffers...)
+    dm = LHDM.LHDMWorkspace(QA, Qb, scratch(n), buffers..., zeros(Int, m))
+    @test_throws DimensionMismatch NNLS.load!(lh, A[:, 1:1], b)
+    @test NNLS.nnls!(lh, A, b) === x
+    @test x ≈ expected
+    @test LHDM.lhdm!(dm, A, 2b; thres_cos=Inf) === x
+    @test x ≈ 2expected
+end

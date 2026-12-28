@@ -132,73 +132,88 @@ function solve_triangular_system!(zz, A, idx, nsetp, jj)
     return jj
 end
 
-mutable struct NNLSWorkspace{T, I <: Integer}
-    QA::Matrix{T}
-    Qb::Vector{T}
-    x::Vector{T}
-    w::Vector{T}
-    zz::Vector{T}
-    idx::Vector{I}
+"""
+    NNLSWorkspace{T,TI}(m, n)
+    NNLSWorkspace(A, b, TI=Int)
+    NNLSWorkspace(QA, Qb, x, w, zz, idx)
+
+Allocate reusable dense storage, optionally loading a copy of `A` and `b`.
+The six-buffer form uses the supplied writable arrays directly. For an
+`m × n` matrix, `Qb` and `zz` have length `m`, and `x`, `w` and `idx` have
+length `n`. Use separate one-based buffers of the same vector type for
+each group of floating-point vectors of a given length.
+"""
+mutable struct NNLSWorkspace{T, TI<:Integer, M<:AbstractMatrix{T},
+                             VM<:AbstractVector{T}, VN<:AbstractVector{T},
+                             IN<:AbstractVector{TI}}
+    QA::M
+    Qb::VM
+    x::VN
+    w::VN
+    zz::VM
+    idx::IN
     rnorm::T
-    mode::I
-    nsetp::I
+    mode::TI
+    nsetp::TI
 end
 
-function NNLSWorkspace{T,I}(m, n) where {T, I<:Integer}
-    NNLSWorkspace{T,I}(Matrix{T}(undef, m, n), # A
-                       Vector{T}(undef,m),    # b
-                       Vector{T}(undef,n),    # x
-                       Vector{T}(undef,n),    # w
-                       Vector{T}(undef,m),    # zz
-                       Vector{I}(undef,n),    # idx
-                       zero(T), # rnorm
-                       zero(I), # mode
-                       zero(I)  # nsetp
-       )
-end
-NNLSWorkspace{T}(m, n) where T = NNLSWorkspace{T, Int}(m, n)
+const DenseNNLSWorkspace{T,TI} = NNLSWorkspace{T,TI,Matrix{T},Vector{T},Vector{T},Vector{TI}}
 
-function Base.resize!(work::NNLSWorkspace{T}, m::Integer, n::Integer) where {T}
-    work.QA = Matrix{T}(undef,m, n)
-    work.Qb = Vector{T}(undef,m)
+NNLSWorkspace{T,TI}(QA, Qb, x, w, zz, idx, rnorm, mode, nsetp) where {T,TI<:Integer} =
+    DenseNNLSWorkspace{T,TI}(QA, Qb, x, w, zz, idx, rnorm, mode, nsetp)
+
+function NNLSWorkspace(QA, Qb, x, w, zz, idx)
+    _check_buffers(QA, (Qb, zz), (x, w, idx))
+    T, TI = eltype(QA), eltype(idx)
+    return NNLSWorkspace(QA, Qb, x, w, zz, idx, zero(T), zero(TI), zero(TI))
+end
+
+function _check_buffers(QA, rows, cols)
+    Base.require_one_based_indexing(QA, rows..., cols...)
+    m, n = size(QA)
+    all(v -> length(v) == m, rows) || throw(DimensionMismatch("expected row buffers of length $m"))
+    all(v -> length(v) == n, cols) || throw(DimensionMismatch("expected column buffers of length $n"))
+end
+
+function NNLSWorkspace{T,TI}(m, n) where {T,TI<:Integer}
+    return NNLSWorkspace(Matrix{T}(undef, m, n), Vector{T}(undef, m),
+                         Vector{T}(undef, n), Vector{T}(undef, n),
+                         Vector{T}(undef, m), Vector{TI}(undef, n),
+                         zero(T), zero(TI), zero(TI))
+end
+
+NNLSWorkspace{T}(m, n) where {T} = NNLSWorkspace{T,Int}(m, n)
+NNLSWorkspace(m::Integer, n::Integer, ::Type{T}=Float64, ::Type{TI}=Int) where {T,TI} =
+    NNLSWorkspace{T,TI}(m, n)
+
+function NNLSWorkspace(A::AbstractMatrix{T}, b::AbstractVector{T}, ::Type{TI}=Int) where {T,TI}
+    return load!(NNLSWorkspace{T,TI}(size(A)...), A, b)
+end
+
+function Base.resize!(work::DenseNNLSWorkspace{T}, m::Integer, n::Integer) where {T}
+    work.QA = Matrix{T}(undef, m, n)
+    resize!(work.Qb, m)
     resize!(work.x, n)
     resize!(work.w, n)
     resize!(work.zz, m)
     resize!(work.idx, n)
+    return work
 end
 
 function load!(work::NNLSWorkspace{T}, A::AbstractMatrix{T}, b::AbstractVector{T}) where {T}
+    return _load!(work, A, b)
+end
+
+function _load!(work, A, b)
     m, n = size(A)
-    @assert size(b) == (m,)
-    if size(work.QA, 1) != m || size(work.QA, 2) != n
+    length(b) == m || throw(DimensionMismatch("expected $m entries in b, got $(length(b))"))
+    if size(work.QA) != (m, n)
+        applicable(resize!, work, m, n) || throw(DimensionMismatch("workspace has fixed size $(size(work.QA))"))
         resize!(work, m, n)
     end
-    work.QA .= A
-    work.Qb .= b
-    work
-end
-
-# using this is not recommended, just use NNLSWorkspace{T, I}(m, n) directly.
-NNLSWorkspace(m::Integer, n::Integer,
-                    eltype::Type{T}=Float64,
-                    indextype::Type{I}=Int) where {T,I} = NNLSWorkspace{T, I}(m, n)
-
-function NNLSWorkspace(A::Matrix{T}, b::Vector{T}, indextype::Type{I}=Int) where {T,I}
-    m, n = size(A)
-    @assert size(b) == (m,)
-    work = NNLSWorkspace{T, I}(m, n)
-    load!(work, A, b)
-    work
-end
-
-
-@noinline function checkargs(work::NNLSWorkspace)
-    m, n = size(work.QA)
-    @assert size(work.Qb) == (m,)
-    @assert size(work.x) == (n,)
-    @assert size(work.w) == (n,)
-    @assert size(work.zz) == (m,)
-    @assert size(work.idx) == (n,)
+    copyto!(work.QA, A)
+    copyto!(work.Qb, b)
+    return work
 end
 
 # Check the active rows once per view, outside the inner product.
@@ -244,7 +259,6 @@ N-VECTOR, X, THAT SOLVES THE LEAST SQUARES PROBLEM
 """
 function nnls!(work::NNLSWorkspace{T, TI},
                       max_iter::Integer=(3 * size(work.QA, 2))) where {T, TI}
-    checkargs(work)
     A = work.QA
     b = work.Qb
     x = work.x

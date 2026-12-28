@@ -8,40 +8,64 @@ export lhdm,
        load!
 
 import ..NNLS: construct_householder!, apply_householder!,
-               orthogonal_rotmat, solve_triangular_system!, _dual!
+               orthogonal_rotmat, solve_triangular_system!, _check_buffers, _load!, _dual!
 
-mutable struct LHDMWorkspace{T, I <: Integer}
-    QA::Matrix{T}
-    Qb::Vector{T}
-    u::Vector{T}
-    x::Vector{T}
-    w::Vector{T}
-    zz::Vector{T}
-    idx::Vector{I}
-    I::Vector{I}
+"""
+    LHDMWorkspace{T,TI}(m, n)
+    LHDMWorkspace(A, b, TI=Int)
+    LHDMWorkspace(QA, Qb, u, x, w, zz, idx, I)
+
+Allocate reusable dense storage, optionally loading a copy of `A` and `b`.
+The eight-buffer form uses the supplied writable arrays directly. For an
+`m × n` matrix, `Qb`, `zz` and `I` have length `m`, and `u`, `x`, `w` and
+`idx` have length `n`. Use separate one-based buffers of the same vector
+type for each group of floating-point vectors of a given length.
+"""
+mutable struct LHDMWorkspace{T, TI<:Integer, M<:AbstractMatrix{T},
+                             VM<:AbstractVector{T}, VN<:AbstractVector{T},
+                             IN<:AbstractVector{TI}, IM<:AbstractVector{TI}}
+    QA::M
+    Qb::VM
+    u::VN
+    x::VN
+    w::VN
+    zz::VM
+    idx::IN
+    I::IM
     rnorm::T
-    mode::I
-    nsetp::I
+    mode::TI
+    nsetp::TI
 end
 
-function LHDMWorkspace{T,I}(m, n) where {T, I<:Integer}
-    LHDMWorkspace{T,I}(Matrix{T}(undef, m, n), # A
-                       Vector{T}(undef,m),    # b
-                       Vector{T}(undef,n),    # n
-                       Vector{T}(undef,n),    # x
-                       Vector{T}(undef,n),    # w
-                       Vector{T}(undef,m),    # zz
-                       Vector{I}(undef,n),    # idx
-                       Vector{I}(undef,m),    # I
-                       zero(T), # rnorm
-                       zero(I), # mode
-                       zero(I)  # nsetp
-       )
-end
-LHDMWorkspace{T}(m, n) where T = LHDMWorkspace{T, Int}(m, n)
+const DenseLHDMWorkspace{T,TI} =
+    LHDMWorkspace{T,TI,Matrix{T},Vector{T},Vector{T},Vector{TI},Vector{TI}}
 
-function Base.resize!(work::LHDMWorkspace{T}, m::Integer, n::Integer) where {T}
-    work.QA = Matrix{T}(undef,m, n)
+LHDMWorkspace{T,TI}(QA, Qb, u, x, w, zz, idx, I, rnorm, mode, nsetp) where {T,TI<:Integer} =
+    DenseLHDMWorkspace{T,TI}(QA, Qb, u, x, w, zz, idx, I, rnorm, mode, nsetp)
+
+function LHDMWorkspace(QA, Qb, u, x, w, zz, idx, I)
+    _check_buffers(QA, (Qb, zz, I), (u, x, w, idx))
+    T, TI = eltype(QA), eltype(idx)
+    return LHDMWorkspace(QA, Qb, u, x, w, zz, idx, I, zero(T), zero(TI), zero(TI))
+end
+
+function LHDMWorkspace{T,TI}(m, n) where {T,TI<:Integer}
+    return LHDMWorkspace(Matrix{T}(undef, m, n), Vector{T}(undef, m),
+                         Vector{T}(undef, n), Vector{T}(undef, n), Vector{T}(undef, n),
+                         Vector{T}(undef, m), Vector{TI}(undef, n), Vector{TI}(undef, m),
+                         zero(T), zero(TI), zero(TI))
+end
+
+LHDMWorkspace{T}(m, n) where {T} = LHDMWorkspace{T,Int}(m, n)
+LHDMWorkspace(m::Integer, n::Integer, ::Type{T}=Float64, ::Type{TI}=Int) where {T,TI} =
+    LHDMWorkspace{T,TI}(m, n)
+
+function LHDMWorkspace(A::AbstractMatrix{T}, b::AbstractVector{T}, ::Type{TI}=Int) where {T,TI}
+    return load!(LHDMWorkspace{T,TI}(size(A)...), A, b)
+end
+
+function Base.resize!(work::DenseLHDMWorkspace{T}, m::Integer, n::Integer) where {T}
+    work.QA = Matrix{T}(undef, m, n)
     resize!(work.Qb, m)
     resize!(work.u, n)
     resize!(work.x, n)
@@ -49,42 +73,12 @@ function Base.resize!(work::LHDMWorkspace{T}, m::Integer, n::Integer) where {T}
     resize!(work.zz, m)
     resize!(work.idx, n)
     resize!(work.I, m)
+    return work
 end
 
 function load!(work::LHDMWorkspace{T}, A::AbstractMatrix{T}, b::AbstractVector{T}) where {T}
-    m, n = size(A)
-    @assert size(b) == (m,)
-    if size(work.QA, 1) != m || size(work.QA, 2) != n
-        resize!(work, m, n)
-    end
-    work.QA .= A
-    work.Qb .= b
-    work
+    return _load!(work, A, b)
 end
-
-# using this is not recommended, just use LHDMWorkspace{T, I}(m, n) directly.
-LHDMWorkspace(m::Integer, n::Integer,
-                    eltype::Type{T}=Float64,
-                    indextype::Type{I}=Int) where {T,I} = LHDMWorkspace{T, I}(m, n)
-
-function LHDMWorkspace(A::Matrix{T}, b::Vector{T}, indextype::Type{I}=Int) where {T,I}
-    m, n = size(A)
-    @assert size(b) == (m,)
-    work = LHDMWorkspace{T, I}(m, n)
-    load!(work, A, b)
-    work
-end
-
-@noinline function checkargs(work::LHDMWorkspace)
-    m, n = size(work.QA)
-    @assert size(work.Qb) == (m,)
-    @assert size(work.u) == (n,)
-    @assert size(work.x) == (n,)
-    @assert size(work.w) == (n,)
-    @assert size(work.zz) == (m,)
-    @assert size(work.idx) == (n,)
-end
-
 
 # Use the scaled norm only when squaring the entries loses their range.
 function _column_norm(A, rows, j)
@@ -121,7 +115,6 @@ end
 
 function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 thres_w::Real=0.6, thres_nrm::Real=0.15, thres_cos::Real=0.9) where {T, TI}
-    checkargs(work)
     A = work.QA
     b = work.Qb
     u = work.u
