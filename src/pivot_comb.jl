@@ -24,71 +24,50 @@ function pivot_comb(
     P!::AbstractMatrix{Bool} = falses(size(A,2), size(B,2)),
 ) where {T}
     _check_pivot_options(tol, max_iter)
-
     size(P!) == (size(A,2), size(B,2)) || throw(DimensionMismatch("invalid passive mask size"))
 
-    AtA = A'*A
-    AtB = A'*B
+    G, C = A' * A, A' * B
+    n, k = size(C)
+    X = zeros(eltype(C), n, k)
+    gradient = Vector{eltype(C)}(undef, n)
+    violations = falses(n)
+    best = fill(n + 1, k)
+    stalled = zeros(Int, k)
+    pending = collect(1:k)
 
-    # dimensions, initialize solution
-    q,r = size(AtB)
-    X = zeros(T, q,r) # primal variables
-#   Y = -AtB       # dual variables
-
-    # parameters for swapping
-    best = fill(q + 1, r)
-    stalled = zeros(Int, r)
-
-    # Store indices for the passive set, P
-    #    we want Y[P] == 0, X[P] >= 0
-    #    we want X[~P]== 0, Y[~P] >= 0
-#   P = zeros(Bool,q,r) # initialized above
-
-    # Update primal and dual variables
-    Y = Matrix{eltype(AtB)}(undef, q, r)
-    if any(P!)
-        cssls!(AtA, AtB, X, P!)
-        mul!(Y, AtA, X)
-        Y .-= AtB
-    else
-        @. Y = -AtB
-    end
-
-    # identify infeasible columns of X
-    infeasible_cols = Array{Bool}(undef,size(X,2))
-
-    V = falses(q, r)
-    for j in 1:r
-        nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], Y[:,j], AtA, AtB[:,j], tol; gram=true)
-        infeasible_cols[j] = nV > 0
-    end
-
-    iter = 0
-    while any(infeasible_cols)
-        iter >= max_iter && error("pivot_comb failed to converge within max_iter=$max_iter pivot passes")
-        iter += 1
-
-        for j in 1:r
-            infeasible_cols[j] || continue
-            v = view(V, :, j)
-            best[j], stalled[j] = _swap_pivot!(view(P!, :, j), v, count(v),
-                                               best[j], stalled[j], view(X, :, j), view(Y, :, j))
+    # The initial mask may be a warm start. An empty mask gives X = 0.
+    passes = 0
+    while !isempty(pending)
+        if passes > 0 || any(P!)
+            cssls!(G, C, X, P!, pending)
         end
 
-        # Update primal and dual variables
-        cssls!(AtA, AtB, X, P!) # overwrite X[P]
-        X[(!).(P!)] .= 0.0
-        for j in 1:r
-            infeasible_cols[j] || continue
-            y = view(Y, :, j)
-            mul!(y, AtA, view(X, :, j))
-            y .-= view(AtB, :, j)
-            nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], y, AtA, AtB[:,j], tol;
+        # Compact the list in place. Finished columns keep their solution.
+        remaining = 0
+        for j in pending
+            x = view(X, :, j)
+            c = view(C, :, j)
+            passive = view(P!, :, j)
+            if any(passive)
+                mul!(gradient, G, x)
+                gradient .-= c
+            else
+                @. gradient = -c
+            end
+            count_bad = _pivot_violations!(violations, passive, x, gradient, G, c, tol;
                                             gram=true, stalled=stalled[j])
-            infeasible_cols[j] = nV > 0
+            count_bad == 0 && continue
+            passes >= max_iter && error("pivot_comb failed to converge within max_iter=$max_iter pivot passes")
+            best[j], stalled[j] = _swap_pivot!(passive, violations, count_bad,
+                                               best[j], stalled[j], x, gradient)
+            remaining += 1
+            pending[remaining] = j
         end
+        resize!(pending, remaining)
+        passes += 1
     end
 
-    X[(!).(P!)] .= 0.0
-    return X
+    result = convert(Matrix{T}, X)
+    _check_pivot_conversion(result, X)
+    return result
 end

@@ -96,3 +96,20 @@ end
     @test only(nonneg_lsq(A, b; variant=:cache, tol=0)) === only(b)
     @test only(nonneg_lsq(Float64.(A), b; variant=:cache)) === only(b)
 end
+
+@testset "Grouped warm starts" begin
+    A = [1.0 1; 0 1]
+    B = [1.0 -1 3 2; 2 -1 1 4]
+    # Columns 1 and 4 need two passes. Columns 2 and 3 start optimal.
+    P = Bool[false false true false; false false true false]
+    X = nonneg_lsq(A, B; variant=:comb, P! = P, max_iter=2)
+    @test X ≈ [0 0 2 0; 1.5 0 1 3]
+    @test P == Bool[false false true false; true false true true]
+
+    # Two passive sets that differ only beyond the first mask word.
+    n = 8 * sizeof(UInt64) + 1
+    B = zeros(n, 2)
+    B[1, :] .= 1
+    B[end, 2] = 2
+    @test nonneg_lsq(Matrix{Float64}(I, n, n), B; variant=:comb) == B
+end
