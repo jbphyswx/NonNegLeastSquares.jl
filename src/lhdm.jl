@@ -1,15 +1,14 @@
 module LHDM
 
-using LinearAlgebra
+using LinearAlgebra: mul!, norm
 
 export lhdm,
        lhdm!,
        LHDMWorkspace,
        load!
 
-include("nnls.jl")
-import .NNLS: construct_householder!, apply_householder!,
-              orthogonal_rotmat, solve_triangular_system! 
+import ..NNLS: construct_householder!, apply_householder!,
+               orthogonal_rotmat, solve_triangular_system!, _dual!
 
 mutable struct LHDMWorkspace{T, I <: Integer}
     QA::Matrix{T}
@@ -161,14 +160,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
         end
 
         # COMPUTE COMPONENTS OF THE DUAL (NEGATIVE GRADIENT) VECTOR W().
-        @inbounds for i in iz1:iz2
-            idxi = idx[i]
-            sm = zero(T)
-            for l in (nsetp + 1):m
-                sm += A[l, idxi] * b[l]
-            end
-            w[idxi] = sm
-        end
+        _dual!(w, A, b, idx, iz1:iz2, nsetp+1:m)
 
         # Only the trailing rows lie outside the current column space.
         umax = zero(T)

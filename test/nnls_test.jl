@@ -30,23 +30,20 @@ end
 
 
 @testset "apply_householder!" begin
-    Random.seed!(2)
-    for i in 1:10
-        u = randn(rand(3:10))
-        c = randn(length(u))
+    # The reflector for (3, 4) maps it to (-5, 0). Apply it to both
+    # that column and its orthogonal complement through strided views.
+    data = [3.0 4; 1 1; 4 -3]
+    u = data[1:2:3, 1]
+    up = NNLS.construct_householder!(u, 0.0)
+    for col in eachcol(data)
+        NNLS.apply_householder!(u, up, view(col, 1:2:3))
+    end
+    @test data ≈ [-5 0; 1 1; 0 -5]
 
-        u1 = copy(u)
-        c1 = copy(c)
-        up1 = NNLS.construct_householder!(u1, 0.0)
-        NNLS.apply_householder!(u1, up1, c1)
-
-        if test_allocs
-            u2 = copy(u)
-            c2 = copy(c)
-            @test @wrappedallocs(NNLS.construct_householder!(u2, 0.0)) == 0
-            up2 = up1
-            @test @wrappedallocs(NNLS.apply_householder!(u2, up2, c2)) == 0
-        end
+    if test_allocs
+        c = [3.0, 4.0]
+        @test @wrappedallocs(NNLS.construct_householder!(c, 0.0)) == 0
+        @test @wrappedallocs(NNLS.apply_householder!(u, up, c)) == 0
     end
 end
 

@@ -1,6 +1,6 @@
 module NNLS
 
-using LinearAlgebra
+using LinearAlgebra: mul!, norm
 
 export nnls,
        nnls!,
@@ -24,7 +24,7 @@ function construct_householder!(u::AbstractVector{T}, up::T)::T where {T}
     end
 
     cl = maximum(abs, u)
-    @assert cl > 0
+    iszero(cl) && return zero(T)
     clinv = 1 / cl
     sm = zero(T)
     for ui in u
@@ -50,19 +50,19 @@ Charles L. Lawson and Richard J. Hanson at Jet Propulsion Laboratory
 "SOLVING LEAST SQUARES PROBLEMS", Prentice-HalL, 1974.
 Revised FEB 1995 to accompany reprinting of the book by SIAM.
 """
-function apply_householder!(u::AbstractVector{T}, up::T, c::AbstractVector{T}) where {T}
+@inline function apply_householder!(u::AbstractVector{T}, up::T, c::AbstractVector{T}) where {T}
     m = length(u)
     if m > 1
-        cl = abs(u[1])
-        @assert cl > 0
         b = up * u[1]
         if b >= 0
             return
         end
         b = 1 / b
 
+        @boundscheck checkbounds(u, 1:m)
+        @boundscheck checkbounds(c, 1:m)
         sm = c[1] * up
-        for i in 2:m
+        @inbounds for i in 2:m
             sm += c[i] * u[i]
         end
         if sm != 0
@@ -107,7 +107,7 @@ function orthogonal_rotmat(a::T, b::T)::Tuple{T, T, T} where {T}
         c = zero(T)
         s = one(T)
     end
-    return c, s, sig
+    return (c, s, sig)
 end
 
 """
@@ -118,10 +118,11 @@ Charles L. Lawson and Richard J. Hanson at Jet Propulsion Laboratory
 Revised FEB 1995 to accompany reprinting of the book by SIAM.
 """
 function solve_triangular_system!(zz, A, idx, nsetp, jj)
-    @inbounds for l in 1:nsetp
+    for l in 1:nsetp
         ip = nsetp + 1 - l
         if (l != 1)
-            for ii in 1:ip
+            # The preceding diagonal step already accessed row ip + 1.
+            @inbounds for ii in 1:ip
                 zz[ii] -= A[ii, jj] * zz[ip + 1]
             end
         end
@@ -191,45 +192,6 @@ function NNLSWorkspace(A::Matrix{T}, b::Vector{T}, indextype::Type{I}=Int) where
 end
 
 
-"""
-    UnsafeVectorView(parent, start_ind, len)
-
-Create an unsafe view of a linear range of a dense array `parent`.
-
-The original motivation for this type was that views in Julia were not
-zero-cost abstractions. However, in modern Julia versions this is no longer
-the case.
-
-TODO: remove this type
-"""
-struct UnsafeVectorView{T} <: AbstractVector{T}
-    offset::Int
-    len::Int
-    ptr::Ptr{T}
-end
-
-UnsafeVectorView(parent::DenseArray{T}, start_ind::Integer, len::Integer) where {T} = UnsafeVectorView{T}(start_ind - 1, len, pointer(parent))
-Base.size(v::UnsafeVectorView) = (v.len,)
-Base.getindex(v::UnsafeVectorView, idx) = unsafe_load(v.ptr, idx + v.offset)
-Base.setindex!(v::UnsafeVectorView, value, idx) = unsafe_store!(v.ptr, value, idx + v.offset)
-Base.length(v::UnsafeVectorView) = v.len
-Base.IndexStyle(::Type{V}) where {V <: UnsafeVectorView} = Base.IndexLinear()
-
-"""
-UnsafeVectorView only works for isbits types. For other types, we're already
-allocating lots of memory elsewhere, so creating a new View is fine.
-
-This function looks type-unstable, but the isbitstype(T) test can be evaluated
-by the compiler, so the result is actually type-stable.
-"""
-function fastview(parent::DenseArray{T}, start_ind::Integer, len::Integer) where {T}
-    if isbitstype(T)
-        UnsafeVectorView(parent, start_ind, len)
-    else
-        @view(parent[start_ind:(start_ind + len - 1)])
-    end
-end
-
 @noinline function checkargs(work::NNLSWorkspace)
     m, n = size(work.QA)
     @assert size(work.Qb) == (m,)
@@ -239,8 +201,21 @@ end
     @assert size(work.idx) == (n,)
 end
 
-function largest_positive_dual(w::AbstractVector{T},
-                                      idx::AbstractVector{TI}, range) where {T,TI}
+# Check the active rows once per view, outside the inner product.
+function _dual!(w, A, b, idx, columns, rows)
+    rhs = view(b, rows)
+    for i in columns
+        j = idx[i]
+        column = view(A, rows, j)
+        sm = zero(eltype(w))
+        @inbounds for l in eachindex(column, rhs)
+            sm += column[l] * rhs[l]
+        end
+        w[j] = sm
+    end
+end
+
+function largest_positive_dual(w::AbstractVector{T}, idx::AbstractVector{TI}, range) where {T,TI}
     wmax = zero(T)
     izmax = zero(TI)
     for i in range
@@ -250,7 +225,7 @@ function largest_positive_dual(w::AbstractVector{T},
             izmax = i
         end
     end
-    wmax, izmax
+    return (wmax, izmax)
 end
 
 
@@ -270,9 +245,7 @@ N-VECTOR, X, THAT SOLVES THE LEAST SQUARES PROBLEM
 function nnls!(work::NNLSWorkspace{T, TI},
                       max_iter::Integer=(3 * size(work.QA, 2))) where {T, TI}
     checkargs(work)
-
     A = work.QA
-    Ainds = LinearIndices(A)
     b = work.Qb
     x = work.x
     w = work.w
@@ -309,16 +282,9 @@ function nnls!(work::NNLSWorkspace{T, TI},
         end
 
         # COMPUTE COMPONENTS OF THE DUAL (NEGATIVE GRADIENT) VECTOR W().
-        @inbounds for i in iz1:iz2
-            idxi = idx[i]
-            sm = zero(T)
-            for l in (nsetp + 1):m
-                sm += A[l, idxi] * b[l]
-            end
-            w[idxi] = sm
-        end
+        _dual!(w, A, b, idx, iz1:iz2, nsetp+1:m)
 
-        @inbounds while true
+        while true
             # FIND LARGEST POSITIVE W(J).
             wmax, izmax = largest_positive_dual(w, idx, iz1:iz2)
 
@@ -336,8 +302,8 @@ function nnls!(work::NNLSWorkspace{T, TI},
             # BEGIN THE TRANSFORMATION AND CHECK NEW DIAGONAL ELEMENT TO AVOID
             # NEAR LINEAR DEPENDENCE.
             Asave = A[nsetp + 1, j]
-            up = construct_householder!(
-                 fastview(A, Ainds[nsetp + 1, j], m - nsetp), up)
+            column = view(A, nsetp+1:m, j)
+            up = construct_householder!(column, up)
             unorm::T = zero(T)
             for l in 1:nsetp
                 unorm += A[l, j]^2
@@ -349,10 +315,7 @@ function nnls!(work::NNLSWorkspace{T, TI},
                 # AND SOLVE FOR ZTEST ( = PROPOSED NEW VALUE FOR X(J) ).
                 # println("copying b into zz")
                 zz .= b
-                apply_householder!(
-                    fastview(A, Ainds[nsetp + 1, j], m - nsetp),
-                    up,
-                    fastview(zz, nsetp + 1, m - nsetp))
+                apply_householder!(column, up, view(zz, nsetp+1:m))
                 ztest = zz[nsetp + 1] / A[nsetp + 1, j]
 
                 # SEE IF ZTEST IS POSITIVE
@@ -383,12 +346,10 @@ function nnls!(work::NNLSWorkspace{T, TI},
         nsetp += one(TI)
 
         if iz1 <= iz2
+            reflector = view(A, nsetp:m, j)
             for jz in iz1:iz2
                 jj = idx[jz]
-                apply_householder!(
-                    fastview(A, Ainds[nsetp, j], m - nsetp + 1),
-                    up,
-                    fastview(A, Ainds[nsetp, jj], m - nsetp + 1))
+                apply_householder!(reflector, up, view(A, nsetp:m, jj))
             end
         end
 
