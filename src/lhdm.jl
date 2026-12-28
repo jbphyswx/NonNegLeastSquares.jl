@@ -25,13 +25,13 @@ mutable struct LHDMWorkspace{T, TI<:Integer, M<:AbstractMatrix{T},
                              VM<:AbstractVector{T}, VN<:AbstractVector{T},
                              IN<:AbstractVector{TI}, IM<:AbstractVector{TI}}
     QA::M
-    Qb::VM
-    u::VN
-    x::VN
-    w::VN
-    zz::VM
-    idx::IN
-    I::IM
+    const Qb::VM
+    const u::VN
+    const x::VN
+    const w::VN
+    const zz::VM
+    const idx::IN
+    const I::IM
     rnorm::T
     mode::TI
     nsetp::TI

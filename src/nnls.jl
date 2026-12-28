@@ -147,11 +147,11 @@ mutable struct NNLSWorkspace{T, TI<:Integer, M<:AbstractMatrix{T},
                              VM<:AbstractVector{T}, VN<:AbstractVector{T},
                              IN<:AbstractVector{TI}}
     QA::M
-    Qb::VM
-    x::VN
-    w::VN
-    zz::VM
-    idx::IN
+    const Qb::VM
+    const x::VN
+    const w::VN
+    const zz::VM
+    const idx::IN
     rnorm::T
     mode::TI
     nsetp::TI

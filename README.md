@@ -65,6 +65,8 @@ y = NNLS.nnls!(work, A, 2b)    # returns work.x
 scratch buffers, including writable views and fixed-size arrays. See their
 docstrings for buffer order and dimensions. The default dense workspace
 resizes on demand. Reuse fixed-size buffers with the same problem shape.
+Vector fields are `const`. Mutate their contents in place or construct a new
+workspace to replace the buffers.
 
 Use `gram=true` to supply precomputed cross-products. This selects cached
 pivoting by default. Both `:nnls` and `:fnnls` use Fast NNLS for Gram input.
