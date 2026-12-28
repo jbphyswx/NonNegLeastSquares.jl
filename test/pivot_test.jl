@@ -72,3 +72,18 @@ end
         @test D * vec(nonneg_lsq(D, ones(2); variant, tol=0)) ≈ ones(2)
     end
 end
+
+@testset "Pivot convergence on a wide system" begin
+    # There are more columns than rows. Check each fit independently
+    # since several nonnegative coefficient vectors may give the same fit.
+    rng = MersenneTwister(4)
+    A = randn(rng, 48, 96)
+    X = rand(rng, 96, 4)
+    X[X .< 0.7] .= 0
+    B = A * X
+    for variant in (:none, :cache, :comb)
+        fit = nonneg_lsq(A, B; variant)
+        @test all(>=(0), fit)
+        @test all(isapprox.(eachcol(A * fit), eachcol(B)))
+    end
+end

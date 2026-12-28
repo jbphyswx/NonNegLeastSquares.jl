@@ -26,8 +26,8 @@ function pivot(A,
     y = -(A' * b)    # dual variables
 
     # parameters for swapping
-    α = 3
-    β = q+1
+    best = q + 1
+    stalled = 0
 
     # Store indices for the passive set, P
     #    we want Y[P] == 0, X[P] >= 0
@@ -44,30 +44,7 @@ function pivot(A,
         iter >= max_iter && error("pivot failed to converge within max_iter=$max_iter pivot passes")
         iter += 1
 
-        if nV < β
-            # infeasible variables decreased
-            β = nV  # store number of infeasible variables
-            α = 3   # reset α
-        else
-            # infeasible variables stayed the same or increased
-            if α >= 1
-                α = α-1 # tolerate increases for α cycles
-            else
-                # backup rule
-                i = findlast(V)
-                if i !== nothing
-                    V = falses(q)
-                    V[i] = true
-                else
-                    error("V had no true values")
-                end
-            end
-        end
-
-        # update passive set
-        #     P & ~V removes infeasible variables from P
-        #     V & ~P  moves infeasible variables in ~P to P
-        @. P = (P & !V) | (V & !P)
+        best, stalled = _swap_pivot!(P, V, nV, best, stalled, x, y)
 
         # update primal/dual variables
         fill!(x, zero(T))
@@ -119,6 +96,34 @@ function pivot(A,
     return X
 end
 
+# After three unsuccessful block pivots, try up to n single swaps by
+# magnitude. Switch to index order if those swaps cycle.
+_use_index_order(stalled, n) = stalled > 3 + n
+
+function _swap_pivot!(passive, violations, count_bad, best, stalled, x, gradient)
+    if count_bad < best
+        best = count_bad
+        stalled = 0
+    else
+        stalled += 1
+    end
+    if stalled > 3
+        if _use_index_order(stalled, length(x))
+            i = findlast(violations)
+        else
+            # Restore primal feasibility before choosing a descent direction.
+            i = argmin(x)
+            if x[i] >= 0
+                i = argmin(j -> violations[j] ? gradient[j] : Inf, eachindex(x))
+            end
+        end
+        passive[i] = !passive[i]
+        return (best, stalled)
+    end
+    passive .= xor.(passive, violations)
+    return (best, stalled)
+end
+
 # Use sparse QR for both square and rectangular passive sets.
 _restricted_lsq(A::SparseArrays.SparseMatrixCSC, b) = qr(A) \ b
 
@@ -140,7 +145,7 @@ end
 # A restricted solve sets the passive gradient to zero in exact arithmetic.
 # Only a negative coefficient can remove a passive variable. For a fixed
 # coefficient, allow for cancellation in its gradient before admitting it.
-function _pivot_violations!(V, P, x, gradient, A, b, tol; gram=false, residual=nothing)
+function _pivot_violations!(V, P, x, gradient, A, b, tol; gram=false, residual=nothing, stalled=0)
     if !any(P)
         all(isfinite, gradient) || error("nonfinite pivot gradient")
         @. V = gradient < -tol
@@ -164,7 +169,7 @@ function _pivot_violations!(V, P, x, gradient, A, b, tol; gram=false, residual=n
                 scale = _row_scale!(residual, A, x, b)
             end
             if gram
-                magnitude = _abs_dot(A, i, x) + abs(b[i])
+                magnitude = _gram_scale(A, x, i, stalled) + abs(b[i])
             else
                 magnitude = _abs_dot(A, i, scale)
             end
@@ -173,6 +178,22 @@ function _pivot_violations!(V, P, x, gradient, A, b, tol; gram=false, residual=n
         end
     end
     return count(V)
+end
+
+function _gram_scale(G, x, i, stalled)
+    if !_use_index_order(stalled, length(x))
+        return _abs_dot(G, i, x)
+    end
+
+    # A small G[i,j] can itself be a cancellation in A[:,i]' * A[:,j].
+    # On a persistent stall, bound the absolute products by the two
+    # column norms (Cauchy–Schwarz). Their squares are on the diagonal.
+    scale = zero(eltype(x))
+    for j in eachindex(x)
+        iszero(x[j]) && continue
+        scale += sqrt(G[j,j]) * abs(x[j])
+    end
+    return sqrt(G[i,i]) * scale
 end
 
 function _row_scale!(scale, A, x, b)

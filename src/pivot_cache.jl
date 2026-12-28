@@ -30,8 +30,8 @@ function pivot_cache(
     y = -Atb # dual variables
 
     # parameters for swapping
-    α = 3
-    β = q+1
+    best = q + 1
+    stalled = 0
 
     # Store indices for the passive set, P
     #    we want Y[P] == 0, X[P] >= 0
@@ -46,30 +46,7 @@ function pivot_cache(
         iter >= max_iter && error("pivot_cache failed to converge within max_iter=$max_iter pivot passes")
         iter += 1
 
-        if nV < β
-            # infeasible variables decreased
-            β = nV  # store number of infeasible variables
-            α = 3   # reset α
-        else
-            # infeasible variables stayed the same or increased
-            if α >= 1
-                α = α-1 # tolerate increases for α cycles
-            else
-                # backup rule
-                i = findlast(V)
-                if i !== nothing
-                    V = falses(q)
-                    V[i] = true
-                else
-                    error("V had no true values")
-                end
-            end
-        end
-
-        # update passive set
-        #     P & ~V removes infeasible variables from P
-        #     V & ~P  moves infeasible variables in ~P to P
-        @. P = (P & !V) | (V & !P)
+        best, stalled = _swap_pivot!(P, V, nV, best, stalled, x, y)
 
         # update primal/dual variables
         fill!(x, zero(T))
@@ -78,7 +55,7 @@ function pivot_cache(
         end
         mul!(y, AtA, x)
         y .-= Atb
-        nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true)
+        nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true, stalled)
     end
 
     return x

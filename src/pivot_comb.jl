@@ -36,8 +36,8 @@ function pivot_comb(
 #   Y = -AtB       # dual variables
 
     # parameters for swapping
-    α = ones(r)*3
-    β = ones(r)*(q+1)
+    best = fill(q + 1, r)
+    stalled = zeros(Int, r)
 
     # Store indices for the passive set, P
     #    we want Y[P] == 0, X[P] >= 0
@@ -68,31 +68,12 @@ function pivot_comb(
         iter >= max_iter && error("pivot_comb failed to converge within max_iter=$max_iter pivot passes")
         iter += 1
 
-        # check progress
-        for j = 1:r
+        for j in 1:r
             infeasible_cols[j] || continue
-            nV = count(view(V, :, j))
-            if nV < β[j]
-                # infeasible variables decreased for column j
-                β[j] = nV  # store number of infeasible variables
-                α[j] = 3   # reset α
-            else
-                # infeasible variables stayed the same or increased
-                if α[j] >= 1
-                    α[j] = α[j]-1 # tolerate increases for α cycles
-                else
-                    # backup rule
-                    i = findlast(V[:,j])
-                    V[:,j] = zeros(Bool,q)
-                    V[i,j] = true
-                end
-            end
+            v = view(V, :, j)
+            best[j], stalled[j] = _swap_pivot!(view(P!, :, j), v, count(v),
+                                               best[j], stalled[j], view(X, :, j), view(Y, :, j))
         end
-
-        # Update passive set
-        #     P & ~V removes infeasible variables from P
-        #     V & ~P moves infeasible variables to the
-        @. P! = (P! & !V) | (V & !(P!))
 
         # Update primal and dual variables
         cssls!(AtA, AtB, X, P!) # overwrite X[P]
@@ -102,7 +83,8 @@ function pivot_comb(
             y = view(Y, :, j)
             mul!(y, AtA, view(X, :, j))
             y .-= view(AtB, :, j)
-            nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], y, AtA, AtB[:,j], tol; gram=true)
+            nV = @views _pivot_violations!(V[:,j], P![:,j], X[:,j], y, AtA, AtB[:,j], tol;
+                                            gram=true, stalled=stalled[j])
             infeasible_cols[j] = nV > 0
         end
     end
