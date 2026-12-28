@@ -87,6 +87,20 @@ end
 end
 
 
+# Use the scaled norm only when squaring the entries loses their range.
+function _column_norm(A, rows, j)
+    v = view(A, rows, j)
+    squared = sum(abs2, v)
+    return isfinite(squared) && !iszero(squared) ? sqrt(squared) : norm(v)
+end
+
+# Test the part orthogonal to the accepted columns relative to the projection.
+function _dependent(A, j, nsetp, trailing_norm)
+    nsetp == 0 && return iszero(trailing_norm)
+    projection_norm = _column_norm(A, 1:nsetp, j)
+    return trailing_norm <= nsetp * eps(eltype(A)) * projection_norm
+end
+
 """
 Algorithm LHDM: LAWSON HANSON DEVIATION MAXIMIZATION FOR NONNEGATIVE LEAST SQUARES
 
@@ -109,10 +123,6 @@ end
 function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 thres_w::Real=0.6, thres_nrm::Real=0.15, thres_cos::Real=0.9) where {T, TI}
     checkargs(work)
-    @assert 0.0 ≤ thres_w ≤ 1.0
-    @assert 0.0 ≤ thres_nrm ≤ 1.0
-    @assert 0.0 ≤ thres_cos ≤ 1.0
-
     A = work.QA
     b = work.Qb
     u = work.u
@@ -120,7 +130,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
     w = work.w
     zz = work.zz
     idx = work.idx
-    I = view(work.I, 1:min(kmax,length(work.I)))
+    I = work.I
     work.mode = 1
 
     m = convert(TI, size(A, 1))
@@ -130,7 +140,6 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
     iter = 0
     x .= 0
     idx .= 1:n
-    I .= 0
 
     iz2 = n
     iz1 = one(TI)
@@ -161,24 +170,20 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
             w[idxi] = sm
         end
 
-        # COMPUTE U AS COLNORMS OF A
-        u .= -Inf
-        umax = -1.0
-        @inbounds for jz in iz1:iz2
-            jj = idx[jz]
-            u[jj] = zero(T)
-            for i in 1:m
-                u[jj] += A[i,jj] ^ 2
-            end
-            u[jj] = sqrt(u[jj])
-            if u[jj] > umax
-                umax = u[jj]
+        # Only the trailing rows lie outside the current column space.
+        umax = zero(T)
+        wmax = zero(T)
+        izmax = iz1
+        for jz in iz1:iz2
+            j = idx[jz]
+            u[j] = _column_norm(A, nsetp+1:m, j)
+            umax = max(umax, u[j])
+            # Later members of the block are checked after each reflector.
+            if w[j] > wmax && !_dependent(A, j, nsetp, u[j])
+                wmax = w[j]
+                izmax = jz
             end
         end
-
-        # FIND LARGEST POSITIVE W(J).
-        wmax, izidx = findmax(iz -> w[idx[iz]], iz1:iz2)
-        izmax = (iz1:iz2)[izidx]
 
         # IF WMAX .LE. 0. GO TO TERMINATION.
         # THIS INDICATES SATISFACTION OF THE KUHN-TUCKER CONDITIONS.
@@ -188,8 +193,9 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
         end
         # FIND OTHER DEVIATION MAXIMIZATION INDS
         dm_ct = 2
-        I .= 0
         I[1] = izmax
+        dual_cutoff = max(zero(T), thres_w * wmax)
+        norm_cutoff = thres_nrm * umax
         for jz in iz1:iz2
             if dm_ct > min(kmax, minmn - nsetp)
                 break
@@ -198,7 +204,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 continue
             end
             idxj = idx[jz]
-            if w[idxj] > thres_w * wmax && u[idxj] > thres_nrm * umax
+            if w[idxj] > dual_cutoff && u[idxj] > norm_cutoff
                 I[dm_ct] = jz
                 dm_ct += 1
             end
@@ -206,18 +212,15 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
         I_len = dm_ct - 1
         # RESTRICT DEVIATION MAXIMIZATION INDICES BY COS MAT
         iI = 1
-        while iI < length(I)
+        while thres_cos < Inf && iI < I_len
             iI += 1
-            if I[iI] == 0
-                break
-            end
             idxiI = idx[I[iI]]
             add = true
             for jI in 1:iI-1
                 idxjI = idx[I[jI]]
                 theta_ij = zero(T)
                 # Compute dot product
-                for i in 1:m
+                for i in nsetp+1:m
                     theta_ij += A[i, idxiI] * A[i, idxjI]
                 end
                 # Divide by norms
@@ -228,8 +231,9 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 end
             end
             if !add
-                I[iI:I_len-1] .= @view I[iI+1:I_len]
-                I[I_len] = 0
+                for pos in iI:I_len-1
+                    I[pos] = I[pos+1]
+                end
                 iI -= 1
                 I_len -= 1
             end
@@ -241,13 +245,15 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
         # COL J,  SET W(J)=0.
         zz .= b
         
-        # ADD EACH INDEX FROM I TO P
+        # The first candidate already passed the rank test. Each new
+        # reflector can make a later candidate dependent on the block.
+        previous_nsetp = nsetp
         for iI in 1:I_len
-            if I[iI] == 0
-                break
-            end
             iz = I[iI]
             j = idx[iz]
+            if iI > 1 && _dependent(A, j, nsetp, _column_norm(A, nsetp+1:m, j))
+                continue
+            end
             ## FORM HOUSEHOLDER
             up = construct_householder!(
                 view(A, nsetp+1:m, j), up)
@@ -259,13 +265,12 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
             ## SHIFT AROUND INDICES
             idx[iz] = idx[iz1]
             idx[iz1] = j
-            for iJ in eachindex(I)
+            for iJ in iI+1:I_len
                 if I[iJ] == iz1
                     I[iJ] = iz
                     break
                 end
             end
-            I[iI] = iz1
             iz1 += one(TI)
             nsetp += one(TI)
             ## APPLY TO A
@@ -286,6 +291,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
             w[j] = 0
         end
         
+        I_len = nsetp - previous_nsetp
         b .= zz
 
         # SOLVE THE TRIANGULAR SYSTEM.
@@ -303,19 +309,18 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 break
             end
 
-            # CHECK IF ANY NEWLY ADDED INDICES NEGATIVE, IF SO 
-            # REMOVE LAST ELEMENT ADDED
+            all(isfinite, view(zz, 1:nsetp)) || error("nonfinite LHDM trial solution")
+            # Drop the last addition if the new block is infeasible.
             any_I_neg = false
             if I_len > 1
                 for i in (nsetp-I_len+1):nsetp
-                    if zz[i] < 0
+                    if zz[i] <= 0
                         any_I_neg = true
                     end
                 end
             end
             if any_I_neg
                 x[idx[nsetp]] = 0
-                I[I_len] = 0
                 I_len -= one(TI)
                 nsetp -= one(TI)
                 iz1 -= one(TI)
@@ -331,7 +336,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
             for ip in one(TI):nsetp
                 l = idx[ip]
                 if zz[ip] <= 0
-                    t = -x[l] / (zz[ip] - x[l])
+                    t = iszero(x[l]) ? zero(T) : -x[l] / (zz[ip] - x[l])
                     if alpha > t
                         alpha = t
                         jj = ip
@@ -355,10 +360,12 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
             # MODIFY A AND B AND THE INDEX ARRAYS TO MOVE COEFFICIENT I
             # FROM SET P TO SET Z.
             i = idx[jj]
-            kk = 1
             while true
                 x[i] = 0
 
+                if jj > nsetp - I_len
+                    I_len -= 1
+                end
                 if jj != nsetp
                     jj += one(TI)
                     for j in jj:nsetp
@@ -393,11 +400,11 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
                 # THAT ARE NONPOSITIVE WILL BE SET TO ZERO
                 # AND MOVED FROM SET P TO SET Z.
                 allfeasible = true
-                for jj in one(TI):nsetp
-                    i = idx[jj]
+                for pos in one(TI):nsetp
+                    i = idx[pos]
                     if x[i] <= 0
                         allfeasible = false
-                        kk = jj
+                        jj = pos
                         break
                     end
                 end
@@ -409,7 +416,7 @@ function _lhdm!(work::LHDMWorkspace{T, TI}, max_iter, kmax;
 
             # COPY B( ) INTO ZZ( ).  THEN SOLVE AGAIN AND LOOP BACK.
             zz .= b
-            jj = solve_triangular_system!(zz, A, idx, nsetp, kk)
+            jj = solve_triangular_system!(zz, A, idx, nsetp, jj)
         end
         if terminated
             break
@@ -473,9 +480,9 @@ Optional keyword arguments:
   and `work.mode == 3` means the iteration limit was reached.
 * `use_parallel::Bool=true`: if `b` is a `AbstractMatrix`, parallelizes calls over columns of `b`
 * `kmax=32`: maximum number of indices added at a time (k=1 for standard LH-NNLS)
-* `thres_w=0.6`: threshold factor  on dual vector for addition (between 0 and 1)
-* `thres_nrm=0.15`: threshold factor on norm of columns for addition (between 0 and 1)
-* `thres_cos=0.9`: threshold factor on cosine matrix (orthogonality) for addition (between 0 and 1)
+* `thres_w=0.6`: minimum fraction of the largest positive dual for additional columns
+* `thres_nrm=0.15`: minimum fraction of the largest column norm for additional columns
+* `thres_cos=0.9`: maximum absolute cosine between candidates. Use `Inf` to skip filtering.
 """
 function lhdm(A,
               b::AbstractVector{T},

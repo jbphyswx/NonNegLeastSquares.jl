@@ -110,3 +110,15 @@ end
         end
     end
 end
+
+@testset "Dependent columns in an LHDM block" begin
+    # Column three is the mean of the first two. All four candidates
+    # pass the pairwise cosine test, but only three are independent.
+    A = [1.0 1 1 0; 1 -1 0 0; 0 0 0 1; 0 0 0 0]
+    b = [1.0, 0, 1, 0]
+    work = LHDM.LHDMWorkspace(A, b)
+    x = LHDM.lhdm!(work, 1)
+    @test work.mode == 1
+    @test all(>=(0), x)
+    @test A*x ≈ b
+end
