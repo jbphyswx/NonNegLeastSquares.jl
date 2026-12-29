@@ -445,7 +445,6 @@ function nnls!(work::NNLSWorkspace{T, TI},
             # MODIFY A AND B AND THE INDEX ARRAYS TO MOVE COEFFICIENT I
             # FROM SET P TO SET Z.
             i = idx[jj]
-            kk = 1
             while true
                 x[i] = 0
 
@@ -483,11 +482,11 @@ function nnls!(work::NNLSWorkspace{T, TI},
                 # THAT ARE NONPOSITIVE WILL BE SET TO ZERO
                 # AND MOVED FROM SET P TO SET Z.
                 allfeasible = true
-                for jj in one(TI):nsetp
-                    i = idx[jj]
+                for pos in one(TI):nsetp
+                    i = idx[pos]
                     if x[i] <= 0
                         allfeasible = false
-                        kk = jj
+                        jj = pos
                         break
                     end
                 end
@@ -498,7 +497,7 @@ function nnls!(work::NNLSWorkspace{T, TI},
 
             # COPY B( ) INTO ZZ( ).  THEN SOLVE AGAIN AND LOOP BACK.
             zz .= b
-            jj = solve_triangular_system!(zz, A, idx, nsetp, kk)
+            jj = solve_triangular_system!(zz, A, idx, nsetp, jj)
         end
         if terminated
             break

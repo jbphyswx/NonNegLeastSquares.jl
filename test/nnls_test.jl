@@ -131,3 +131,9 @@ end
         check_kkt(A, b, nnls(A, b))
     end
 end
+
+@testset "Simultaneous boundary hits" begin
+    # Adding the third column drives both previous coefficients to zero.
+    A = [1.0 0 0.25; 0 1 0.25; 0 0 0.25]
+    @test vec(nnls(A, ones(3))) ≈ [0, 0, 4]
+end
