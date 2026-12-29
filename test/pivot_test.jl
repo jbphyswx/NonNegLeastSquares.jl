@@ -87,3 +87,12 @@ end
         @test all(isapprox.(eachcol(A * fit), eachcol(B)))
     end
 end
+
+@testset "Cached pivot uses the precision of the cross-products" begin
+    # This correlation lies between the Float64 and Float32 defaults.
+    b = [eps(Float32)]
+    A = ones(Float32, 1, 1)
+    @test iszero(nonneg_lsq(A, b; variant=:cache))
+    @test only(nonneg_lsq(A, b; variant=:cache, tol=0)) === only(b)
+    @test only(nonneg_lsq(Float64.(A), b; variant=:cache)) === only(b)
+end

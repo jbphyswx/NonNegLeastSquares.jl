@@ -13,87 +13,115 @@ References:
     active-set-like method and comparisons, SIAM J. Sci. Comput., 33 (2011),
     pp. 3261–3281.
 """
-function pivot(A,
-               b::AbstractVector{T};
-               tol::Real=1e-8,
-               max_iter::Integer=30*size(A,2)) where T
+function pivot(A, b::AbstractVector; tol::Real=1e-8, max_iter::Integer=30*size(A, 2))
     _check_pivot_options(tol, max_iter)
-
-    # dimensions, initialize solution
-    p,q = size(A)
-
-    x = zeros(T, q) # primal variables
-    y = -(A' * b)    # dual variables
-
-    # parameters for swapping
-    best = q + 1
-    stalled = 0
-
-    # Store indices for the passive set, P
-    #    we want Y[P] == 0, X[P] >= 0
-    #    we want X[~P]== 0, Y[~P] >= 0
-    P = falses(q)
-
-    V = falses(q)
-    nV = _pivot_violations!(V, P, x, y, A, b, tol)
-
-    nV == 0 && return x
-    residual = Vector{eltype(y)}(undef, p)
-    iter = 0
-    while nV > 0
-        iter >= max_iter && error("pivot failed to converge within max_iter=$max_iter pivot passes")
-        iter += 1
-
-        best, stalled = _swap_pivot!(P, V, nV, best, stalled, x, y)
-
-        # update primal/dual variables
-        fill!(x, zero(T))
-        if any(P)
-            AP = A[:,P]
-            xp = _restricted_lsq(AP, b)
-            x[P] = xp
-            mul!(residual, AP, xp)
-        else
-            fill!(residual, zero(T))
-        end
-        residual .-= b
-        mul!(y, A', residual)
-        nV = _pivot_violations!(V, P, x, y, A, b, tol; residual)
-    end
-
-    return x
+    return _pivot(A, b, tol, max_iter; gram=false)
 end
 
+function _check_pivot_options(tol, max_iter)
+    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and nonnegative"))
+end
+
+# Direct and cached pivoting share the same swaps and stopping rule.
+function _pivot(A, b, tol, max_iter; gram)
+    T = float(promote_type(eltype(A), eltype(b)))
+    x = Vector{T}(undef, size(A, 2))
+    return _pivot!(x, A, b, tol, max_iter; gram)
+end
+
+function _pivot!(x::AbstractVector{T}, A, b, tol, max_iter; gram) where {T}
+    m, n = size(A)
+    fill!(x, zero(T))
+    gradient = Vector{T}(undef, n)
+    if gram
+        @. gradient = -b
+    else
+        mul!(gradient, A', b, -one(T), zero(T))
+    end
+    passive = falses(n)
+    violations = falses(n)
+    count_bad = _pivot_violations!(violations, passive, x, gradient, A, b, tol; gram)
+    count_bad == 0 && return x
+
+    # The gradient check can reuse residual storage after the product.
+    residual = gram ? nothing : Vector{T}(undef, m)
+    best = n + 1
+    stalled = 0
+    passes = 0
+    while count_bad > 0
+        passes >= max_iter && error("pivot failed to converge within max_iter=$max_iter pivot passes")
+        passes += 1
+        best, stalled = _swap_pivot!(passive, violations, count_bad, best, stalled, x, gradient)
+        fill!(x, zero(T))
+        if gram
+            if any(passive)
+                x[passive] = _solve_gram(A[passive, passive], b[passive])
+            end
+            mul!(gradient, A, x)
+            gradient .-= b
+        else
+            if any(passive)
+                AP = A[:, passive]
+                xp = _restricted_lsq(AP, b)
+                x[passive] = xp
+                mul!(residual, AP, xp)
+            else
+                fill!(residual, zero(T))
+            end
+            residual .-= b
+            mul!(gradient, A', residual)
+        end
+        count_bad = _pivot_violations!(violations, passive, x, gradient, A, b, tol; gram, residual, stalled)
+    end
+    return x
+end
 
 # Sparse QR accepts strided vectors. A column of a reshaped view may
 # need a dense copy, which can be shared by all passes for this RHS.
 _pivot_rhs(A, b) = b
 _pivot_rhs(::SparseArrays.SparseMatrixCSC, b) = b isa StridedVector ? b : collect(b)
 
-## if multiple right hand sides are provided, solve each problem separately.
-function pivot(A,
-               B::AbstractMatrix{T};
-               use_parallel = true,
-               max_iter::Integer=30*size(A,2),
-               kwargs...) where {T}
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+function pivot(A, B::AbstractMatrix{T}; use_parallel=true, tol::Real=1e-8,
+               max_iter::Integer=30*size(A, 2)) where {T}
+    X = Matrix{T}(undef, size(A, 2), size(B, 2))
+    return _pivot_columns!(X, A, B, max_iter; gram=false, use_parallel, tol)
+end
 
-    n = size(A,2)
-    k = size(B,2)
+function _pivot_columns!(X, A, B, max_iter; gram, use_parallel, tol)
+    T = float(promote_type(eltype(A), eltype(B)))
+    _check_pivot_options(tol, max_iter)
 
-    # compute result for each column
-    X = Array{T}(undef,n,k)
-    if use_parallel && k > 1 && Threads.nthreads() > 1
-        Threads.@threads for i = 1:k
-            X[:,i] = pivot(A, _pivot_rhs(A, view(B, :, i)); max_iter, kwargs...)
-        end
-    else
-        for i = 1:k
-            X[:,i] = pivot(A, _pivot_rhs(A, view(B, :, i)); max_iter, kwargs...)
+    function solve_column!(i)
+        b = view(B, :, i)
+        rhs = gram ? b : _pivot_rhs(A, b)
+        dest = view(X, :, i)
+        if eltype(X) === T
+            _pivot!(dest, A, rhs, tol, max_iter; gram)
+        else
+            x = _pivot(A, rhs, tol, max_iter; gram)
+            copyto!(dest, x)
+            _check_pivot_conversion(dest, x)
         end
     end
 
+    if use_parallel && size(B, 2) > 1 && Threads.nthreads() > 1
+        Threads.@threads for i in axes(X, 2)
+            solve_column!(i)
+        end
+    else
+        for i in axes(X, 2)
+            solve_column!(i)
+        end
+    end
     return X
+end
+
+# The kernel already checked the coefficients. Narrowing can overflow.
+function _check_pivot_conversion(dest, src)
+    if eltype(dest) !== eltype(src) && !all(isfinite, dest)
+        error("nonfinite pivot coefficients after conversion")
+    end
 end
 
 # After three unsuccessful block pivots, try up to n single swaps by
@@ -135,11 +163,6 @@ function _restricted_lsq(A, b)
         return issuccess(F) ? F \ b : qr(A, ColumnNorm()) \ b
     end
     return A \ b
-end
-
-function _check_pivot_options(tol, max_iter)
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
-    isfinite(tol) && tol >= 0 || throw(ArgumentError("tol must be finite and nonnegative"))
 end
 
 # A restricted solve sets the passive gradient to zero in exact arithmetic.

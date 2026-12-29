@@ -1,3 +1,6 @@
+_cached_tol(::Type{T}) where {T} =
+    real(T) <: AbstractFloat ? 10^floor(log10(sqrt(eps(real(T))))) : 1e-8
+
 """
     x = pivot_cache(A, b; ...)
 
@@ -18,47 +21,11 @@ References:
 function pivot_cache(
     AtA,
     Atb::AbstractVector{T};
-    tol::Real = (real(T) <: AbstractFloat) ? 10^floor(log10(eps(real(T))^0.5)) : 1e-8,
+    tol::Real = _cached_tol(T),
     max_iter::Integer=30 * size(AtA,2),
 ) where {T}
     _check_pivot_options(tol, max_iter)
-
-    # dimensions, initialize solution
-    q = size(AtA,1)
-
-    x = zeros(T, q) # primal variables
-    y = -Atb # dual variables
-
-    # parameters for swapping
-    best = q + 1
-    stalled = 0
-
-    # Store indices for the passive set, P
-    #    we want Y[P] == 0, X[P] >= 0
-    #    we want X[~P]== 0, Y[~P] >= 0
-    P = falses(q)
-
-    V = falses(q)
-    nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true)
-
-    iter = 0
-    while nV > 0
-        iter >= max_iter && error("pivot_cache failed to converge within max_iter=$max_iter pivot passes")
-        iter += 1
-
-        best, stalled = _swap_pivot!(P, V, nV, best, stalled, x, y)
-
-        # update primal/dual variables
-        fill!(x, zero(T))
-        if any(P)
-            x[P] = _solve_gram(AtA[P,P], Atb[P])
-        end
-        mul!(y, AtA, x)
-        y .-= Atb
-        nV = _pivot_violations!(V, P, x, y, AtA, Atb, tol; gram=true, stalled)
-    end
-
-    return x
+    return _pivot(AtA, Atb, tol, max_iter; gram=true)
 end
 
 _solve_gram(G::SparseArrays.SparseMatrixCSC, c) = qr(G) \ convert(Array, c)
@@ -77,36 +44,9 @@ function pivot_cache(
     gram::Bool = false,
     use_parallel::Bool = true,
     max_iter::Integer=30*size(A,2),
-    kwargs...
+    tol::Real=_cached_tol(gram ? T : promote_type(eltype(A), T)),
 ) where {T}
-    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
-
-    n = size(A,2)
-    k = size(B,2)
-
-    if gram
-        # A,B are actually Gram matrices
-        AtA = A
-        AtB = B
-    else
-        # cache matrix computations
-        AtA = A'*A
-        AtB = A'*B
-    end
-
-    # compute result for each column
-    X = Array{T}(undef,n,k)
-    if use_parallel && k > 1 && Threads.nthreads() > 1
-        let AtA = AtA, AtB = AtB     # julia#15276
-            Threads.@threads for i = 1:k
-                X[:,i] = pivot_cache(AtA, AtB[:,i]; max_iter, kwargs...)
-            end
-        end
-    else
-        for i = 1:k
-            X[:,i] = pivot_cache(AtA, AtB[:,i]; max_iter, kwargs...)
-        end
-    end
-
-    return X
+    G, C = gram ? (A, B) : (A' * A, A' * B)
+    X = Matrix{T}(undef, size(G, 2), size(C, 2))
+    return _pivot_columns!(X, G, C, max_iter; gram=true, use_parallel, tol)
 end
