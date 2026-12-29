@@ -47,6 +47,12 @@ roundoff allowance based on the terms contributing to that coordinate.
 Use `gram=true` to supply precomputed cross-products. This selects cached
 pivoting by default. Both `:nnls` and `:fnnls` use Fast NNLS for Gram input.
 
+Cached and grouped pivoting form `A' * A` and `A' * B` in the input
+arithmetic. Forming the Gram matrix squares the condition number of a
+full-column-rank design and can erase small differences between columns,
+especially in `Float32`. For nearly dependent columns, prefer direct
+pivoting or Lawson–Hanson, or explicitly convert the data before solving.
+
 ```julia
 nonneg_lsq(A'*A, A'*b; gram=true) # cached pivoting
 nonneg_lsq(A'*A,A'*b;alg=:nnls,gram=true) # Fast NNLS

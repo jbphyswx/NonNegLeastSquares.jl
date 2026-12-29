@@ -73,7 +73,7 @@ function pivot(A,
         fill!(x, zero(T))
         if any(P)
             AP = A[:,P]
-            xp = AP \ b
+            xp = _restricted_lsq(AP, b)
             x[P] = xp
             mul!(residual, AP, xp)
         else
@@ -87,6 +87,11 @@ function pivot(A,
     return x
 end
 
+
+# Sparse QR accepts strided vectors. A column of a reshaped view may
+# need a dense copy, which can be shared by all passes for this RHS.
+_pivot_rhs(A, b) = b
+_pivot_rhs(::SparseArrays.SparseMatrixCSC, b) = b isa StridedVector ? b : collect(b)
 
 ## if multiple right hand sides are provided, solve each problem separately.
 function pivot(A,
@@ -103,15 +108,28 @@ function pivot(A,
     X = Array{T}(undef,n,k)
     if use_parallel && k > 1 && Threads.nthreads() > 1
         Threads.@threads for i = 1:k
-            X[:,i] = pivot(A, B[:,i]; max_iter, kwargs...)
+            X[:,i] = pivot(A, _pivot_rhs(A, view(B, :, i)); max_iter, kwargs...)
         end
     else
         for i = 1:k
-            X[:,i] = pivot(A, B[:,i]; max_iter, kwargs...)
+            X[:,i] = pivot(A, _pivot_rhs(A, view(B, :, i)); max_iter, kwargs...)
         end
     end
 
     return X
+end
+
+# Use sparse QR for both square and rectangular passive sets.
+_restricted_lsq(A::SparseArrays.SparseMatrixCSC, b) = qr(A) \ b
+
+# Keep the square LU solve when possible. Pivoted QR can mix unrelated
+# scales in the RHS when applying the orthogonal transformations.
+function _restricted_lsq(A, b)
+    if A isa StridedMatrix && size(A, 1) == size(A, 2)
+        F = lu(A; check=false)
+        return issuccess(F) ? F \ b : qr(A, ColumnNorm()) \ b
+    end
+    return A \ b
 end
 
 function _check_pivot_options(tol, max_iter)

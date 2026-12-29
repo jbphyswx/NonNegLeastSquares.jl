@@ -73,7 +73,7 @@ function cssls!(
 		# So don't waste time updating them.
 		if any(rr)
 			cc = E[i]   # column mask (columns of P matching U[:,i])
-			X[rr,cc] = pinv(AtA[rr,rr])*AtB[rr,cc]
+			X[rr,cc] = _solve_gram(AtA[rr,rr], AtB[rr,cc])
 		end
 	end
 end

@@ -4,7 +4,7 @@ Nonnegative least squares
 """
 module NonNegLeastSquares
 
-using LinearAlgebra
+using LinearAlgebra: ColumnNorm, I, Symmetric, cholesky, issuccess, lu, mul!, qr
 import SparseArrays
 
 export nonneg_lsq

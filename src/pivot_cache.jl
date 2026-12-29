@@ -74,7 +74,7 @@ function pivot_cache(
         # update primal/dual variables
         fill!(x, zero(T))
         if any(P)
-            x[P] = _get_primal_dual(AtA, Atb, P)
+            x[P] = _solve_gram(AtA[P,P], Atb[P])
         end
         mul!(y, AtA, x)
         y .-= Atb
@@ -84,14 +84,14 @@ function pivot_cache(
     return x
 end
 
-@inline function _get_primal_dual(AtA::SparseArrays.SparseMatrixCSC, Atb, P)
-    return qr(AtA[P,P]) \ Atb[P]
-end
+_solve_gram(G::SparseArrays.SparseMatrixCSC, c) = qr(G) \ convert(Array, c)
 
-@inline function _get_primal_dual(AtA, Atb, P)
-    return pinv(AtA[P,P])*Atb[P]
+# Cholesky respects differences in column scale. If the Gram block is
+# singular, use pivoted QR to solve it without forming a pseudoinverse.
+function _solve_gram(G, c)
+    F = cholesky(Symmetric(G); check=false)
+    return issuccess(F) ? F \ c : qr(G, ColumnNorm()) \ c
 end
-
 
 # if multiple right hand sides are provided, solve each problem separately.
 function pivot_cache(

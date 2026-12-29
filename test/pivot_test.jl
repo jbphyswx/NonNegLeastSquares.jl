@@ -56,3 +56,19 @@ end
         @test x[2:3] ≈ [1.5, 0.5]
     end
 end
+
+@testset "Rank of restricted pivot systems" begin
+    A = [1.0 1; 0 0]
+    for variant in (:none, :cache, :comb)
+        x = vec(nonneg_lsq(A, [2.0, 1]; variant))
+        @test all(>=(0), x)
+        @test A*x ≈ [2, 0]
+    end
+
+    # The second column is independent, but its squared norm is
+    # below the relative rank cutoff of a pseudoinverse of D'D.
+    D = [1.0 0; 0 sqrt(eps()) / 2]
+    for variant in (:cache, :comb)
+        @test D * vec(nonneg_lsq(D, ones(2); variant, tol=0)) ≈ ones(2)
+    end
+end
